@@ -60,4 +60,4 @@ jobs:
         run: go mod download
 
       - name: Run tests
-        run: go test -timeout=60s -count=1 ./tests
+        run: go test -timeout=60s -count=1 ./...

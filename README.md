@@ -34,14 +34,14 @@ Google Cloud project share the quota.
 
 1. Run the bot:
 ```sh
-go run main.go
+go run .
 ```
 
 ## Automation testing
 
 1. Run tests:
 ```sh
-go test -timeout=60s -count=1 ./tests
+go test -timeout=60s -count=1 ./...
 ```
 
 ## Manual testing
@@ -84,7 +84,7 @@ On holidays `/pen` and `/giga` results are multiplied by 1-5 (in 2 of 3 cases) a
 | Chinese New Year | the eve, the day itself and 6 more days | драконий сайз |
 
 Chinese New Year follows the lunar calendar, so its dates are listed by hand in
-`app/holiday.go` (2026-2030). When the current year is missing, the bot asks in
+`internal/holiday/holiday.go` (2026-2030). When the current year is missing, the bot asks in
 `SPECIFIC_CHAT_ID` on 14 January (a week before the earliest possible date) when to
 celebrate it, once per year.
 
