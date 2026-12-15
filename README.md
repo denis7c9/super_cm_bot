@@ -70,6 +70,39 @@ A `/pen` spin can swap your entire length with a random active player in the sam
 At 5 cm, the odds are about 0.9% for a swap and 1% for a reset. Only your cooldown
 restarts. If nobody else is active, you get a regular spin instead.
 
+## Holidays
+
+On holidays `/pen` and `/giga` results are multiplied by 1-5 (in 2 of 3 cases) and the
+`/pen` reply, `/giga`, `/unh` and AI greetings get a holiday flavour:
+
+| Holiday | Dates | `/pen` label |
+|---|---|---|
+| Christmas | 24-25 December | рождественский сайз |
+| Orthodox Christmas | 6-7 January | православный рождественский сайз |
+| New Year | 31 December - 10 January (except Orthodox Christmas) | новогодний сайз |
+| Old New Year | 13-14 January | старо-новогодний сайз |
+| Chinese New Year | the eve, the day itself and 6 more days | драконий сайз |
+
+Chinese New Year follows the lunar calendar, so its dates are listed by hand in
+`app/holiday.go` (2026-2030). When the current year is missing, the bot asks in
+`SPECIFIC_CHAT_ID` on 14 January (a week before the earliest possible date) when to
+celebrate it, once per year.
+
+## Private chat
+
+The bot works only in `SPECIFIC_CHAT_ID`. To any message in a private chat it replies with a stub
+saying so ("Эй чел, этот бот работает только в конкретном секретном чате, давай удачи 🍌").
+
+## Reminders
+
+Tag the bot (or reply to it) in `SPECIFIC_CHAT_ID` to schedule a reminder, e.g.
+`@bot напомни плиз калик 20 декабря в 20:00`. All dates and times use Yekaterinburg time
+(`Asia/Yekaterinburg`, UTC+5):
+
+- By default the bot reminds 6 hours before the event (if less than 6 hours remain, 1 hour before or at the event time).
+- If only a date without a time is provided, the bot asks `"Эй, во сколько напомнить?"`.
+- Use `/reminders` to list active reminders and `/delreminder <id>` to cancel one.
+
 ## Administrative
 
 To check update version every hour, add the following cron job:

@@ -143,6 +143,8 @@ func main() {
 	if err := app.AnnounceRelease(db, bot, self.ID, specificChatID, releaseTag); err != nil {
 		log.Printf("Release announcement failed: %v", err)
 	}
+	app.StartHolidayReminderRoutine(db, bot, self.ID, specificChatID)
+	app.StartReminderRoutine(db, bot)
 
 	// Свои реплики бот должен видеть в контексте Gemini, хоть и не отвечает на них
 	app.EnableOutgoingMemory(db)
@@ -197,6 +199,8 @@ func main() {
 		"/myfacts":                            handlers.ShowMyGeminiFacts,
 		"/forgetme@super_cum_lovers_bot":      handlers.ForgetMyGeminiFacts,
 		"/forgetme":                           handlers.ForgetMyGeminiFacts,
+		"/reminders@super_cum_lovers_bot":     handlers.ShowReminders,
+		"/reminders":                          handlers.ShowReminders,
 	}
 
 	// Обработка обновлений
@@ -224,6 +228,8 @@ func main() {
 				if handler, exists := commandHandlers[update.Message.Text]; exists {
 					app.RecordCommandMemory(db, chatID, update.Message.From, update.Message.Text)
 					handler(update, bot, db)
+				} else if handlers.HandleDeleteReminder(update, bot, db) {
+					app.RecordCommandMemory(db, chatID, update.Message.From, update.Message.Text)
 				} else { // Обработка обычных сообщений
 					handlers.HandlePenCommand(update, bot, db)
 				}
@@ -246,7 +252,7 @@ func main() {
 					// если нас тегают или отвечают на наше сообщение -> immediate Gemini
 					isMention := false
 					if update.Message.Text != "" && self.Username != "" {
-						isMention = strings.Contains(update.Message.Text, "@"+self.Username)
+						isMention = strings.Contains(strings.ToLower(update.Message.Text), "@"+strings.ToLower(self.Username))
 					}
 					isReplyToBot := update.Message.ReplyToMessage != nil &&
 						update.Message.ReplyToMessage.From != nil &&
@@ -258,6 +264,9 @@ func main() {
 						_ = geminiAgent.TryRespond(update, specificChatID)
 					}
 				}
+			} else if update.Message.Chat.Type == models.ChatTypePrivate {
+				// Личка: бот там никому не отвечает, только пишет заглушку
+				handlers.HandlePrivateMessage(update, bot)
 			}
 		}
 	})

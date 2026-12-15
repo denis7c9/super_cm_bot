@@ -22,8 +22,7 @@ func ChooseUnhandsome(update models.Update, bot *telegram.Bot, db *sql.DB) {
 }
 
 func chooseUnhandsome(db *sql.DB, chatID int64) (string, bool) {
-	now := time.Now()
-	isHoliday := (now.Month() == time.December && now.Day() >= 24) || (now.Month() == time.January && now.Day() <= 2)
+	holiday := app.HolidayAt(time.Now())
 
 	// Проводим ролл на пропуск выбора пидора дня
 	if app.SpinSkipAction() {
@@ -31,7 +30,7 @@ func chooseUnhandsome(db *sql.DB, chatID int64) (string, bool) {
 			log.Printf("Error updating unhandsome last update: %v", err)
 			return "", false
 		}
-		return messagegenerators.GetSkipUnhandsomeMessage(isHoliday), true
+		return messagegenerators.GetSkipUnhandsomeMessage(holiday), true
 	}
 
 	// Преобразование penNames в список объектов Member
@@ -73,5 +72,5 @@ func chooseUnhandsome(db *sql.DB, chatID int64) (string, bool) {
 		return "", false
 	}
 
-	return messagegenerators.GetRandomUnhandsomeMessage(randomMember.Name, result.Size, newSize, isHoliday), true
+	return messagegenerators.GetRandomUnhandsomeMessage(randomMember.Name, result.Size, newSize, holiday), true
 }

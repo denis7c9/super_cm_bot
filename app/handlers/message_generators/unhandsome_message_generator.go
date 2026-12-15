@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+
+	"github.com/denis1011101/super_cm_bot/app"
 )
 
 func firstUnhandsomeSetHoliday(username string, diffSize int, newSize int) string {
@@ -101,30 +103,29 @@ func unhandsomeSetsFabricHoliday() []func(username string, diffSize int, newSize
 	}
 }
 
-func GetRandomUnhandsomeMessage(username string, diffSize int, newSize int, isHoliday bool) string {
+func GetRandomUnhandsomeMessage(username string, diffSize int, newSize int, holiday app.Holiday) string {
 	messageSets := unhandsomeMessageSets
-	if isHoliday {
+	switch holiday {
+	case app.Christmas, app.OrthodoxChristmas:
+		return fmt.Sprintf("🎅 Санта внёс @%s в список непристойных пидоров. Твой хуй стал короче на %d см. Теперь он %d см.", username, diffSize, newSize)
+	case app.NewYear, app.OldNewYear:
 		messageSets = unhandsomeMessageSetsHoliday
+	case app.ChineseNewYear:
+		return fmt.Sprintf("🐉 Дракон выбрал жертву: пидор дня @%s. Твой хуй стал короче на %d см. Теперь он %d см. 🧧", username, diffSize, newSize)
 	}
 	spin := rand.Intn(len(messageSets))
 	message := messageSets[spin](username, diffSize, newSize)
 	return message
 }
 
-func GetSkipUnhandsomeMessage(isHoliday bool) string {
-	if isHoliday {
-		messages := []string{
-			"Бляяя опять работать...",
-			"Ну давай посмотрим, что у нас тут есть.",
-			"Иди нахуй, сегодня все пидоры. С новым годом!",
-		}
-		text := strings.Join(messages, "\n")
-		return text
-	}
+func GetSkipUnhandsomeMessage(holiday app.Holiday) string {
 	messages := []string{
 		"Бляяя опять работать...",
 		"Ну давай посмотрим, что у нас тут есть.",
 		"Иди нахуй, сегодня все пидоры.",
+	}
+	if greeting := holiday.Greeting(); greeting != "" {
+		messages[len(messages)-1] += " " + greeting
 	}
 	text := strings.Join(messages, "\n")
 	return text

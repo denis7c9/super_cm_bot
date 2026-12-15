@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,14 +100,12 @@ func TestBotE2E(t *testing.T) {
 
 	type sentMessage struct {
 		Text            string
-		Emoji           string
 		ReplyParameters string
 	}
 
 	var (
-		sentMessagesMu       sync.Mutex
-		sentMessages         []sentMessage
-		animationUnavailable atomic.Bool
+		sentMessagesMu sync.Mutex
+		sentMessages   []sentMessage
 	)
 	spinResults := make(chan struct{}, 3)
 	waitForSpinResult := func(t *testing.T) {
@@ -122,13 +119,12 @@ func TestBotE2E(t *testing.T) {
 
 	client := &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			if strings.HasSuffix(r.URL.Path, "/sendMessage") || strings.HasSuffix(r.URL.Path, "/sendDice") {
+			if strings.HasSuffix(r.URL.Path, "/sendMessage") {
 				if err := r.ParseMultipartForm(1 << 20); err != nil {
 					return nil, err
 				}
 				message := sentMessage{
 					Text:            r.Form.Get("text"),
-					Emoji:           r.Form.Get("emoji"),
 					ReplyParameters: r.Form.Get("reply_parameters"),
 				}
 				sentMessagesMu.Lock()
@@ -139,19 +135,11 @@ func TestBotE2E(t *testing.T) {
 				}
 			}
 			body := `{"ok":true,"result":{"id":123456,"is_bot":true,"first_name":"TestBot","username":"test_bot"}}`
-			status := http.StatusOK
-			switch {
-			case strings.HasSuffix(r.URL.Path, "/sendMessage"):
+			if strings.HasSuffix(r.URL.Path, "/sendMessage") {
 				body = `{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":-987654321,"type":"group"},"text":"ok"}}`
-			case strings.HasSuffix(r.URL.Path, "/sendDice"):
-				body = `{"ok":true,"result":{"message_id":2,"date":0,"chat":{"id":-987654321,"type":"group"},"dice":{"emoji":"🎰","value":1}}}`
-				if animationUnavailable.Load() {
-					status = http.StatusBadRequest
-					body = `{"ok":false,"error_code":400,"description":"Bad Request: animation unavailable"}`
-				}
 			}
 			return &http.Response{
-				StatusCode: status,
+				StatusCode: http.StatusOK,
 				Header:     make(http.Header),
 				Body:       io.NopCloser(strings.NewReader(body)),
 				Request:    r,
@@ -292,27 +280,23 @@ func TestBotE2E(t *testing.T) {
 		// Оба первых спина начинались с 5 см. При обмене партнёр получает эти 5 см.
 		expectedSecond := int64(3)
 		for _, message := range sentMessages {
-			if strings.Contains(message.Text, "🔄") && strings.Contains(message.Text, "@testuser2") {
+			if strings.Contains(message.Text, "@testuser2") {
 				expectedSecond = 5
 			}
 		}
 		testutils.CheckPenLength(t, db, 11111111, nil, 5)
 		testutils.CheckPenLength(t, db, 22222222, nil, expectedSecond)
 
-		animated := false
 		for _, message := range sentMessages[start:] {
 			var reply models.ReplyParameters
 			if json.Unmarshal([]byte(message.ReplyParameters), &reply) != nil || reply.MessageID != 1 {
 				continue
 			}
-			if message.Emoji == "🎰" {
-				animated = true
-			}
-			if animated && strings.Contains(message.Text, "сайз") {
+			if strings.Contains(message.Text, "сайз") {
 				return
 			}
 		}
-		t.Fatal("expected /pen to reply to the command with 🎰 followed by the result")
+		t.Fatal("expected /pen to reply to the command with the result")
 	})
 
 	// Тестирование команды /pen в течение 4 часов
@@ -338,8 +322,6 @@ func TestBotE2E(t *testing.T) {
 	// Тестирование команды /pen после 4 часов
 	t.Run("PenCommandAfter4Hours", func(t *testing.T) {
 		t.Log("Testing /pen command after 4 hours...")
-		animationUnavailable.Store(true)
-		defer animationUnavailable.Store(false)
 		// Обновляем время последнего обновления
 		testutils.ChangeData(t, db, 33333333, specificChatID, map[string]interface{}{"pen_last_update_at": time.Now().Add(-4 * time.Hour)})
 

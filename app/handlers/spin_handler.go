@@ -1,16 +1,23 @@
 package handlers
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"log"
+	"math/rand"
 	"time"
 
 	"github.com/denis1011101/super_cm_bot/app"
 	telegram "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )
+
+// Шаблоны ответа на обмен. Аргументы: имя партнёра, прежняя длина, подпись, новая длина.
+var swapReplies = []string{
+	"Вас с %s перепутали в роддоме 👶 Твои %d см теперь у него. %s: %d см",
+	"Обмен без возврата 🤝 %s теперь носит твои %d см. %s: %d см",
+	"Поменялись членами, как пацаны наклейками из жвачки 🃏 %s забирает твои %d см. %s: %d см",
+}
 
 func HandleSpin(update models.Update, bot *telegram.Bot, db *sql.DB) {
 	userID := update.Message.From.ID
@@ -39,7 +46,7 @@ func HandleSpin(update models.Update, bot *telegram.Bot, db *sql.DB) {
 		return
 	}
 	log.Printf("Response text: %s", responseText)
-	go sendSpinResult(bot, update.Message, responseText)
+	app.SendMessage(chatID, responseText, bot, update.Message.ID)
 }
 
 func spinPen(db *sql.DB, userID, chatID int64, holiday app.Holiday, spin func(app.Pen) app.SpinpenResult) (string, error) {
@@ -78,13 +85,7 @@ func spinPen(db *sql.DB, userID, chatID int64, holiday app.Holiday, spin func(ap
 	log.Printf("Spin result for %d in chat %d: %+v", userID, chatID, result)
 	log.Printf("Updated pen size: %d", newSize)
 
-	sizeLabel := "Твой сайз"
-	switch holiday {
-	case app.Christmas:
-		sizeLabel = "Твой рождественский сайз"
-	case app.NewYear:
-		sizeLabel = "Твой новогодний сайз"
-	}
+	sizeLabel := holiday.SizeLabel()
 
 	var responseText string
 	switch result.ResultType {
@@ -125,33 +126,15 @@ func spinPen(db *sql.DB, userID, chatID int64, holiday app.Holiday, spin func(ap
 		if partner.Name == "" {
 			name = fmt.Sprintf("игрок %d", partner.ID)
 		}
-		responseText = fmt.Sprintf("🔄 Обмен сантиметрами! %s: %d см. %s забирает твои %d см", sizeLabel, newSize, name, pen.Size)
+		responseText = fmt.Sprintf(swapReplies[rand.Intn(len(swapReplies))], name, pen.Size, sizeLabel, newSize)
 	case "RESET":
 		responseText = fmt.Sprintf("Теперь ты просто пезда. %s: %d см", sizeLabel, newSize)
 	case "ZERO":
 		responseText = fmt.Sprintf("Чеееел... у тебя 0 см прибавилось. %s: %d см", sizeLabel, newSize)
 	}
-	if holiday == app.Christmas {
+	if holiday.IsChristmas() {
 		responseText = "🎁 " + responseText
 	}
 
 	return responseText, nil
-}
-
-func sendSpinResult(bot *telegram.Bot, command *models.Message, text string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	animation, err := bot.SendDice(ctx, &telegram.SendDiceParams{
-		ChatID:              command.Chat.ID,
-		MessageThreadID:     command.MessageThreadID,
-		Emoji:               "🎰",
-		DisableNotification: true,
-		ReplyParameters:     &models.ReplyParameters{MessageID: command.ID},
-	})
-	cancel()
-	if err != nil {
-		log.Printf("Send /pen animation: %v", err)
-	} else if animation.ID > 0 {
-		time.Sleep(2 * time.Second)
-	}
-	app.SendMessage(command.Chat.ID, text, bot, command.ID)
 }

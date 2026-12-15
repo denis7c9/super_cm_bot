@@ -19,11 +19,31 @@ func TestHolidayAt(t *testing.T) {
 		{"2026-12-23", app.NoHoliday},
 		{"2026-12-24", app.Christmas},
 		{"2026-12-25", app.Christmas},
-		{"2026-12-26", app.NewYear},
+		{"2026-12-26", app.NoHoliday},
+		{"2026-12-30", app.NoHoliday},
 		{"2026-12-31", app.NewYear},
 		{"2027-01-01", app.NewYear},
-		{"2027-01-02", app.NewYear},
-		{"2027-01-03", app.NoHoliday},
+		{"2027-01-05", app.NewYear},
+		{"2027-01-06", app.OrthodoxChristmas},
+		{"2027-01-07", app.OrthodoxChristmas},
+		{"2027-01-08", app.NewYear},
+		{"2027-01-10", app.NewYear},
+		{"2027-01-11", app.NoHoliday},
+		{"2027-01-12", app.NoHoliday},
+		{"2027-01-13", app.OldNewYear},
+		{"2027-01-14", app.OldNewYear},
+		{"2027-01-15", app.NoHoliday},
+		{"2027-02-04", app.NoHoliday},
+		{"2027-02-05", app.ChineseNewYear},
+		{"2027-02-06", app.ChineseNewYear},
+		{"2027-02-12", app.ChineseNewYear},
+		{"2027-02-13", app.NoHoliday},
+		{"2028-01-25", app.ChineseNewYear},
+		{"2028-02-01", app.ChineseNewYear},
+		{"2028-02-02", app.NoHoliday},
+		{"2029-02-12", app.ChineseNewYear},
+		{"2030-02-03", app.ChineseNewYear},
+		{"2031-02-01", app.NoHoliday}, // даты после 2030 года не заданы
 	}
 	for _, tt := range tests {
 		now, err := time.Parse(time.DateOnly, tt.date)
@@ -32,6 +52,43 @@ func TestHolidayAt(t *testing.T) {
 		}
 		if got := app.HolidayAt(now); got != tt.want {
 			t.Errorf("HolidayAt(%s) = %v, want %v", tt.date, got, tt.want)
+		}
+	}
+}
+
+func TestHolidaySizeLabels(t *testing.T) {
+	want := map[app.Holiday]string{
+		app.NoHoliday:         "Твой сайз",
+		app.Christmas:         "Твой рождественский сайз",
+		app.OrthodoxChristmas: "Твой православный рождественский сайз",
+		app.NewYear:           "Твой новогодний сайз",
+		app.OldNewYear:        "Твой старо-новогодний сайз",
+		app.ChineseNewYear:    "Твой драконий сайз",
+	}
+	for holiday, label := range want {
+		if got := holiday.SizeLabel(); got != label {
+			t.Errorf("SizeLabel(%v) = %q, want %q", holiday, got, label)
+		}
+	}
+}
+
+func TestHolidayMultiplierAppliesToEveryHoliday(t *testing.T) {
+	for _, holiday := range []app.Holiday{app.Christmas, app.OrthodoxChristmas, app.NewYear, app.OldNewYear, app.ChineseNewYear} {
+		boosted := false
+		for i := 0; i < 500; i++ {
+			if m := holiday.SpinMultiplier(); m < 1 || m > 5 {
+				t.Fatalf("multiplier %d out of range for %v", m, holiday)
+			} else if m > 1 {
+				boosted = true
+			}
+		}
+		if !boosted {
+			t.Errorf("holiday %v never boosted a spin", holiday)
+		}
+	}
+	for i := 0; i < 500; i++ {
+		if m := app.NoHoliday.SpinMultiplier(); m != 1 {
+			t.Fatalf("regular day multiplier = %d", m)
 		}
 	}
 }
@@ -173,7 +230,7 @@ func TestPenSwap(t *testing.T) {
 	exec("DROP TRIGGER reject_swap")
 
 	reply, err := spinPen(db, 1, 42, app.Christmas, swap)
-	if err != nil || !strings.Contains(reply, "сайз: 71 см") || !strings.Contains(reply, "@bob забирает твои 23 см") {
+	if err != nil || !strings.Contains(reply, "сайз: 71 см") || !strings.Contains(reply, "@bob") || !strings.Contains(reply, "23 см") {
 		t.Fatalf("unexpected swap reply %q, err=%v", reply, err)
 	}
 	if got := read(1); got.Size != 71 || got.LastUpdateTime.IsZero() {
@@ -189,7 +246,7 @@ func TestPenSwap(t *testing.T) {
 	exec("UPDATE pens SET is_active = FALSE WHERE tg_pen_id = 2")
 	exec("UPDATE pens SET pen_last_update_at = NULL WHERE tg_pen_id = 1")
 	reply, err = spinPen(db, 1, 42, app.NoHoliday, swap)
-	if err != nil || !strings.Contains(reply, "сайз") || strings.Contains(reply, "🔄") {
+	if err != nil || !strings.Contains(reply, "сайз") || strings.Contains(reply, "@bob") {
 		t.Fatalf("expected ordinary spin with no partner: %q, %v", reply, err)
 	}
 	if got := read(1); got.Size < 66 || got.Size > 76 || got.LastUpdateTime.IsZero() {

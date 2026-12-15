@@ -138,6 +138,40 @@ var migrations = []Migration{
 			);
 			`,
 	},
+	{
+		ID:   10,
+		Name: "create_holiday_reminders_table",
+		SQL: `
+			CREATE TABLE IF NOT EXISTS holiday_reminders (
+				bot_id INTEGER NOT NULL,
+				chat_id INTEGER NOT NULL,
+				kind TEXT NOT NULL,
+				year INTEGER NOT NULL,
+				PRIMARY KEY (bot_id, chat_id, kind, year)
+			);
+			`,
+	},
+	{
+		ID:   11,
+		Name: "create_reminders_table",
+		SQL: `
+			CREATE TABLE IF NOT EXISTS reminders (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				chat_id INTEGER NOT NULL,
+				user_id INTEGER NOT NULL DEFAULT 0,
+				user_mention TEXT NOT NULL DEFAULT '',
+				text TEXT NOT NULL,
+				event_at TIMESTAMP NOT NULL,
+				remind_at TIMESTAMP NOT NULL,
+				sent_at TIMESTAMP,
+				created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+			);
+			CREATE INDEX IF NOT EXISTS idx_reminders_pending
+				ON reminders(sent_at, remind_at);
+			CREATE INDEX IF NOT EXISTS idx_reminders_chat_pending
+				ON reminders(chat_id, sent_at, remind_at);
+			`,
+	},
 }
 
 // RunMigrations выполняет миграции, которые еще не были применены

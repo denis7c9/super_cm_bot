@@ -452,7 +452,7 @@ func (a *GeminiAgent) schedulePendingResponse(chatID int64, pending *pendingGemi
 		delete(a.pendingResponses, chatID)
 		a.mu.Unlock()
 
-		if err := a.respond(pending.message); err != nil {
+		if err := a.respond(pending.message, false); err != nil {
 			a.mu.Lock()
 			delete(a.geminiLast, chatID)
 			a.mu.Unlock()
@@ -484,7 +484,7 @@ func (a *GeminiAgent) TryRespondImmediate(m models.Message) bool {
 	}
 
 	go func(msg models.Message) {
-		if err := a.respond(msg); err != nil {
+		if err := a.respond(msg, true); err != nil {
 			log.Printf("GeminiAgent.TryRespondImmediate: llm/send error: %v", err)
 		}
 	}(m)
@@ -492,7 +492,7 @@ func (a *GeminiAgent) TryRespondImmediate(m models.Message) bool {
 	return true
 }
 
-func (a *GeminiAgent) respond(m models.Message) error {
+func (a *GeminiAgent) respond(m models.Message, direct bool) error {
 	if m.Chat.ID == 0 {
 		return fmt.Errorf("message.Chat is nil")
 	}
@@ -502,15 +502,19 @@ func (a *GeminiAgent) respond(m models.Message) error {
 		return nil
 	}
 
+	now := a.now()
 	msgTime := time.Unix(int64(m.Date), 0)
-	if a.now().Sub(msgTime) > 5*time.Minute {
+	if now.Sub(msgTime) > 5*time.Minute {
 		return nil
 	}
 
 	userRole := memorySpeakerName(m.From)
-	systemPrompt, _ := getPersonas(userText, a.now())
+	systemPrompt, _ := getPersonas(userText, now)
+	if direct {
+		systemPrompt += reminderSystemPrompt(now)
+	}
 
-	memoryContext, err := LoadGeminiMemoryContext(a.db, m.Chat.ID, a.memoryLimit, a.now().Add(-a.memoryWindow))
+	memoryContext, err := LoadGeminiMemoryContext(a.db, m.Chat.ID, a.memoryLimit, now.Add(-a.memoryWindow))
 	if err != nil {
 		return fmt.Errorf("load memory context: %w", err)
 	}
@@ -534,6 +538,54 @@ func (a *GeminiAgent) respond(m models.Message) error {
 	reply = cleanLLMReply(reply)
 	reply, factsToSave := extractGeminiSaveFacts(reply)
 	reply, autoCommand := extractGeminiAutoCommand(reply)
+	var savedReminderID int64
+	if direct {
+		var parsedReminder *ParsedReminder
+		reply, parsedReminder = ExtractGeminiReminder(reply, now)
+		if parsedReminder != nil {
+			switch {
+			case parsedReminder.NeedsTime:
+				reply = ReminderAskTimeText
+			case parsedReminder.InPast:
+				if reply == "" {
+					reply = "⏰ Это время уже прошло."
+				} else {
+					reply += "\n⏰ Это время уже прошло."
+				}
+			default:
+				rem := Reminder{
+					ChatID:      m.Chat.ID,
+					UserID:      tgUserID(m.From),
+					UserMention: reminderUserMention(m.From),
+					Text:        parsedReminder.Text,
+					EventAt:     parsedReminder.EventAt,
+					RemindAt:    parsedReminder.RemindAt,
+					CreatedAt:   now,
+				}
+				if a.db != nil {
+					id, saveErr := SaveReminder(a.db, rem)
+					if saveErr != nil {
+						log.Printf("GeminiAgent.respond: save reminder error: %v", saveErr)
+					} else {
+						savedReminderID = id
+						confirm := FormatReminderConfirmation(rem, now)
+						if reply == "" {
+							reply = confirm
+						} else {
+							reply += "\n" + confirm
+						}
+					}
+				} else {
+					confirm := FormatReminderConfirmation(rem, now)
+					if reply == "" {
+						reply = confirm
+					} else {
+						reply += "\n" + confirm
+					}
+				}
+			}
+		}
+	}
 	if reply == "" {
 		return errors.New("empty llm reply")
 	}
@@ -544,11 +596,17 @@ func (a *GeminiAgent) respond(m models.Message) error {
 	}
 
 	sentID, sendErr := sendMessage(m.Chat.ID, reply, a.bot, m.ID)
-	if sendErr == nil {
-		saveGeminiArtifacts(a.db, m.Chat.ID, m.From, userRole, userText, reply, sentID, factsToSave, a.now())
-		a.maybeRunAutoCommand(m, autoCommand)
+	if sendErr != nil {
+		if savedReminderID > 0 && a.db != nil {
+			if _, delErr := DeleteReminder(a.db, m.Chat.ID, savedReminderID); delErr != nil {
+				log.Printf("GeminiAgent.respond: rollback reminder %d error: %v", savedReminderID, delErr)
+			}
+		}
+		return sendErr
 	}
-	return sendErr
+	saveGeminiArtifacts(a.db, m.Chat.ID, m.From, userRole, userText, reply, sentID, factsToSave, a.now())
+	a.maybeRunAutoCommand(m, autoCommand)
+	return nil
 }
 
 func saveGeminiArtifacts(db *sql.DB, chatID int64, author *models.User, userRole, userText, reply string, replyMessageID int, facts []GeminiUserFact, now time.Time) {
@@ -836,11 +894,15 @@ func getPersonas(userText string, now time.Time) (string, string) {
 				position = "AT THE END"
 			}
 			switch holiday {
-			case Christmas:
+			case Christmas, OrthodoxChristmas:
 				sys.WriteString("HOLIDAY: It's Christmas Eve or Christmas Day. Add a short Christmas greeting " + position + " of your reply in the user's language. Keep the whole reply within one sentence and 50 characters. Use a Christmas emoji such as 🎄, 🎁 or 🔔. ")
 			case NewYear:
 				sys.WriteString("HOLIDAY: It's New Year season. Include a brief (one-sentence) New Year congratulation " + position + " of your reply (in the same language as the user). ")
 				sys.WriteString("Use 1-2 New Year emojis (🎄, 🎉, 🥂, 🎆, ✨) with the greeting, matching the message tone. ")
+			case OldNewYear:
+				sys.WriteString("HOLIDAY: It's the Old New Year (the 'Old New Year' night of 13-14 January, an Eastern Slavic tradition). Add a short, funny one-sentence congratulation " + position + " of your reply in the user's language. Use an emoji such as 🎄, 🥂 or ✨. Keep the whole reply within one sentence and 50 characters. ")
+			case ChineseNewYear:
+				sys.WriteString("HOLIDAY: It's Chinese New Year. Add a short Chinese New Year greeting " + position + " of your reply in the user's language. Use an emoji such as 🏮, 🧧 or 🐉. Keep the whole reply within one sentence and 50 characters. ")
 			}
 		}
 	}
