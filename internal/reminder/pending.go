@@ -251,7 +251,11 @@ func (s *PendingStore) ResolveFollowUp(msg models.Message, botUsername string, d
 		return FollowUpMatch{}, false
 	}
 
-	// Keep the draft active when the follow-up is still incomplete (invalid or past time).
+	// A relative deadline fixed by the original request cannot be corrected by changing the topic.
+	if parsed.InPast && draft.relDuration > 0 {
+		delete(s.drafts, key)
+	}
+	// Other incomplete drafts can still be corrected by a new follow-up.
 	if parsed.NeedsTime || parsed.NeedsText || parsed.InPast {
 		return FollowUpMatch{Parsed: parsed}, true
 	}
@@ -496,11 +500,12 @@ func resolveTextFollowUp(draft pendingDraft, cleaned string, nowLoc time.Time) (
 	}
 
 	if draft.relDuration > 0 {
-		sendAt := nowLoc.Add(draft.relDuration)
+		sendAt := draft.createdAt.Add(draft.relDuration).In(nowLoc.Location())
 		return &ParsedReminder{
 			Text:      topic,
 			EventAt:   sendAt,
 			RemindAt:  sendAt,
+			InPast:    !sendAt.After(nowLoc),
 			ExactTime: true,
 		}, true
 	}

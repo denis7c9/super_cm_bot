@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/denis1011101/super_cm_bot/internal/reminder"
 	"github.com/denis1011101/super_cm_bot/internal/tg"
@@ -31,8 +32,19 @@ func ShowReminders(update models.Update, messenger *tg.Messenger, db *sql.DB) {
 
 	loc := reminder.Location()
 	now := time.Now().In(loc)
+	const (
+		header       = "Активные напоминания (Екб):"
+		footer       = "\n\nУдалить: /delreminder <номер>"
+		messageLimit = 4096
+	)
+	bodyLimit := messageLimit - utf8.RuneCountInString(header+footer)
 	var b strings.Builder
-	b.WriteString("Активные напоминания (Екб):")
+	bodyLen := 0
+	sendPage := func() {
+		messenger.SendMessage(update.Message.Chat.ID, header+b.String()+footer, update.Message.ID)
+		b.Reset()
+		bodyLen = 0
+	}
 	for _, r := range reminders {
 		remLoc := r.RemindAt.In(loc)
 		evLoc := r.EventAt.In(loc)
@@ -40,17 +52,23 @@ func ShowReminders(update models.Update, messenger *tg.Messenger, db *sql.DB) {
 		if remLoc.Year() != now.Year() {
 			remFmt = remLoc.Format("02.01.2006 в 15:04")
 		}
-		fmt.Fprintf(&b, "\n#%d — %s · напомню %s", r.ID, r.Text, remFmt)
+		line := fmt.Sprintf("\n#%d — %s · напомню %s", r.ID, r.Text, remFmt)
 		if evLoc.After(remLoc) {
 			evFmt := evLoc.Format("15:04")
 			if evLoc.Year() != remLoc.Year() || evLoc.Month() != remLoc.Month() || evLoc.Day() != remLoc.Day() {
 				evFmt = evLoc.Format("02.01 в 15:04")
 			}
-			fmt.Fprintf(&b, " (событие %s)", evFmt)
+			line += " (событие " + evFmt + ")"
 		}
+		// Темы ограничены 200 символами при сохранении, поэтому строка всегда помещается целиком.
+		lineLen := utf8.RuneCountInString(line)
+		if bodyLen+lineLen > bodyLimit {
+			sendPage()
+		}
+		b.WriteString(line)
+		bodyLen += lineLen
 	}
-	b.WriteString("\n\nУдалить: /delreminder <номер>")
-	messenger.SendMessage(update.Message.Chat.ID, b.String(), update.Message.ID)
+	sendPage()
 }
 
 // HandleDeleteReminder обрабатывает команду вида "/delreminder 3" или "/delreminder@self 3".

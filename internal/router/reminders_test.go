@@ -7,10 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/denis1011101/super_cm_bot/internal/game"
 	"github.com/denis1011101/super_cm_bot/internal/gemini"
@@ -108,6 +110,42 @@ func TestShowAndDeleteRemindersCommands(t *testing.T) {
 	if len(replies) != 3 || replies[2] != "Активных напоминаний нет." {
 		t.Fatalf("expected empty reminders reply, got %q", replies)
 	}
+
+	t.Run("long list preserves every entry in order", func(t *testing.T) {
+		replies = nil
+		start := time.Date(time.Now().In(reminder.Location()).Year(), 12, 20, 14, 0, 0, 0, reminder.Location())
+		var want []string
+		for i := range 40 {
+			at := start.Add(time.Duration(i) * time.Minute)
+			topic := strings.Repeat("я🎄", 100)
+			id, err := reminder.Save(db, reminder.Reminder{
+				ChatID: chatID, UserID: 7, Text: topic, RemindAt: at, EventAt: at.Add(time.Hour),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want = append(want, fmt.Sprintf("#%d — %s · напомню %s (событие %s)",
+				id, topic, at.Format("02.01 в 15:04"), at.Add(time.Hour).Format("15:04")))
+		}
+		router.ShowReminders(models.Update{Message: &models.Message{
+			ID: 5, Chat: models.Chat{ID: chatID}, Text: "/reminders",
+		}}, messenger, db)
+		var got []string
+		for _, page := range replies {
+			if n := utf8.RuneCountInString(page); n > 4096 {
+				t.Fatalf("Telegram message contains %d characters, limit is 4096", n)
+			}
+			body, header := strings.CutPrefix(page, "Активные напоминания (Екб):\n")
+			body, footer := strings.CutSuffix(body, "\n\nУдалить: /delreminder <номер>")
+			if !header || !footer || body == "" {
+				t.Fatal("expected a header, reminders and deletion instructions on every page")
+			}
+			got = append(got, strings.Split(body, "\n")...)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("listing changed or lost entries: got %d rows, want %d", len(got), len(want))
+		}
+	})
 }
 
 func TestRouterCreatesDirectRemindersWithoutGemini(t *testing.T) {

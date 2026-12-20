@@ -410,6 +410,45 @@ func TestHandleDirectMessageWithoutGemini(t *testing.T) {
 	}
 }
 
+func TestRelativeReminderTopicFollowUpKeepsDeadline(t *testing.T) {
+	start := yekatTime(t, "2026-12-20 23:55")
+	deadline := start.Add(10 * time.Minute)
+	request, ok := ParseDirectRequest("@bot напомни через 10 минут", "bot", start)
+	if !ok || !request.NeedsText {
+		t.Fatalf("expected a missing topic, got %+v", request)
+	}
+	reply := models.Message{
+		Chat: models.Chat{ID: -100500}, From: &models.User{ID: 7},
+		Text: "про встречу", ReplyToMessage: &models.Message{ID: 42},
+	}
+	for _, delay := range []time.Duration{5 * time.Minute, 10 * time.Minute, 12 * time.Minute} {
+		t.Run(delay.String(), func(t *testing.T) {
+			store := NewPendingStore()
+			seq := store.SaveDraft(reply.Chat.ID, reply.From.ID, request, start.UTC())
+			store.SetPromptMessageID(reply.Chat.ID, reply.From.ID, seq, 42)
+			now := start.Add(delay)
+			match, ok := store.ResolveFollowUp(reply, "bot", true, now)
+			p := match.Parsed
+			if !ok || p == nil || !p.RemindAt.Equal(deadline) || !p.EventAt.Equal(deadline) {
+				t.Fatalf("got %+v, want the original deadline %v", p, deadline)
+			}
+			clarification, needed := ClarificationFor(p)
+			if now.Before(deadline) {
+				if needed || p.Text != "встречу" {
+					t.Fatalf("expected a complete reminder, got %+v", p)
+				}
+				return
+			}
+			if !needed || !p.InPast || !strings.Contains(clarification, "прошло") {
+				t.Fatalf("expected an expired deadline warning, got %q", clarification)
+			}
+			if _, ok := store.ResolveFollowUp(reply, "bot", true, now); ok {
+				t.Fatal("expired relative draft still captures replies")
+			}
+		})
+	}
+}
+
 func TestPendingDraftCancelAndDialogIsolation(t *testing.T) {
 	_, teardown := testutil.SetupTestEnvironment(t, false)
 	t.Cleanup(teardown)
