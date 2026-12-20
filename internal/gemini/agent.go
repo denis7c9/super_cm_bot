@@ -47,6 +47,7 @@ type Config struct {
 	MemoryWindow       time.Duration
 	MemoryLimit        int
 	AutoCommandHandler AutoCommandHandler
+	PendingReminders   *reminder.PendingStore
 	ResponseDelay      func() time.Duration
 	MaxAttempts        int
 	RetryDelay         func(attempt int) time.Duration
@@ -57,24 +58,25 @@ type pendingResponse struct {
 }
 
 type Agent struct {
-	db             *sql.DB
-	bot            *telegram.Bot
-	botUsername    string
-	client         *http.Client
-	now            func() time.Time
-	search         SearchAdapter
-	model          string
-	fallbackModels []string
-	searchModel    string
-	apiKeys        []string
-	apiBaseURL     string
-	memoryWindow   time.Duration
-	memoryLimit    int
-	autoCommand    AutoCommandHandler
-	autoCmdRoll    func() bool
-	responseDelay  func() time.Duration
-	maxAttempts    int
-	retryDelay     func(attempt int) time.Duration
+	db               *sql.DB
+	bot              *telegram.Bot
+	botUsername      string
+	client           *http.Client
+	now              func() time.Time
+	search           SearchAdapter
+	model            string
+	fallbackModels   []string
+	searchModel      string
+	apiKeys          []string
+	apiBaseURL       string
+	memoryWindow     time.Duration
+	memoryLimit      int
+	autoCommand      AutoCommandHandler
+	autoCmdRoll      func() bool
+	pendingReminders *reminder.PendingStore
+	responseDelay    func() time.Duration
+	maxAttempts      int
+	retryDelay       func(attempt int) time.Duration
 
 	// busMu guards the status bus only. It is deliberately not mu: publishing
 	// happens on the LLM path, which is sometimes reached while mu is held.
@@ -153,6 +155,10 @@ func NewAgentWithConfig(cfg Config) *Agent {
 	if retryDelay == nil {
 		retryDelay = defaultGeminiRetryDelay
 	}
+	pendingReminders := cfg.PendingReminders
+	if pendingReminders == nil {
+		pendingReminders = reminder.NewPendingStore()
+	}
 
 	return &Agent{
 		db:               cfg.DB,
@@ -170,6 +176,7 @@ func NewAgentWithConfig(cfg Config) *Agent {
 		memoryLimit:      memoryLimit,
 		autoCommand:      cfg.AutoCommandHandler,
 		autoCmdRoll:      defaultAutoCommandRoll,
+		pendingReminders: pendingReminders,
 		responseDelay:    responseDelay,
 		maxAttempts:      maxAttempts,
 		retryDelay:       retryDelay,
@@ -177,6 +184,23 @@ func NewAgentWithConfig(cfg Config) *Agent {
 		autoCommandLast:  make(map[int64]time.Time),
 		pendingResponses: make(map[int64]*pendingResponse),
 	}
+}
+
+// SetPendingReminders attaches a shared PendingStore so multi-turn reminder
+// clarifications work consistently across direct mentions and follow-up replies.
+func (a *Agent) SetPendingReminders(store *reminder.PendingStore) {
+	if a == nil || store == nil {
+		return
+	}
+	a.mu.Lock()
+	a.pendingReminders = store
+	a.mu.Unlock()
+}
+
+func (a *Agent) getPendingReminders() *reminder.PendingStore {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.pendingReminders
 }
 
 func (a *Agent) TryRespond(update models.Update, targetChatID int64) bool {
@@ -332,6 +356,20 @@ func (a *Agent) respond(m models.Message, direct bool) error {
 	}
 
 	userRole := memorySpeakerName(m.From)
+	pending := a.getPendingReminders()
+	userID := tgUserID(m.From)
+	if direct {
+		if match, ok := pending.ResolveFollowUp(m, a.botUsername, true, now); ok {
+			if match.Suppressed {
+				return nil
+			}
+			return a.respondLocalReminder(m, userRole, userText, match.Parsed, &match, now)
+		}
+		if localParsed, ok := reminder.ParseDirectRequest(userText, a.botUsername, now); ok {
+			return a.respondLocalReminder(m, userRole, userText, localParsed, nil, now)
+		}
+	}
+
 	systemPrompt, _ := getPersonas(userText, now)
 	if direct {
 		systemPrompt += reminder.SystemPrompt(now)
@@ -356,49 +394,44 @@ func (a *Agent) respond(m models.Message, direct bool) error {
 	useSearch := a.search != nil && a.search.ShouldSearch(userText)
 	reply, err := a.callLLM(context.Background(), systemPrompt, finalUserText, userText, useSearch)
 	if err != nil {
+		if direct && reminder.IsReminderRequest(userText, a.botUsername) {
+			_, sendErr := a.sendReminderReply(m, userRole, userText, reminder.UnclearReminderText, 0, nil)
+			return sendErr
+		}
 		return err
 	}
 	reply = cleanLLMReply(reply)
 	reply, factsToSave := extractGeminiSaveFacts(reply)
 	reply, autoCommand := extractGeminiAutoCommand(reply)
-	var savedReminderID int64
+	var (
+		savedReminderID int64
+		draftSeq        uint64
+	)
 	if direct {
 		var parsedReminder *reminder.ParsedReminder
 		reply, parsedReminder = reminder.ExtractFromGemini(reply, now)
 		if parsedReminder != nil {
-			switch {
-			case parsedReminder.NeedsTime:
-				reply = reminder.AskTimeText
-			case parsedReminder.InPast:
-				if reply == "" {
-					reply = "⏰ Это время уже прошло."
-				} else {
-					reply += "\n⏰ Это время уже прошло."
+			if clarification, needClarify := reminder.ClarificationFor(parsedReminder); needClarify {
+				if parsedReminder.NeedsTime || parsedReminder.NeedsText {
+					draftSeq = pending.SaveDraft(m.Chat.ID, userID, parsedReminder, now)
 				}
-			default:
+				reply = clarification
+			} else {
 				rem := reminder.Reminder{
 					ChatID:      m.Chat.ID,
-					UserID:      tgUserID(m.From),
+					UserID:      userID,
 					UserMention: reminder.UserMention(m.From),
 					Text:        parsedReminder.Text,
 					EventAt:     parsedReminder.EventAt,
 					RemindAt:    parsedReminder.RemindAt,
 					CreatedAt:   now,
 				}
-				if a.db != nil {
-					id, saveErr := reminder.Save(a.db, rem)
-					if saveErr != nil {
-						log.Printf("Agent.respond: save reminder error: %v", saveErr)
-					} else {
-						savedReminderID = id
-						confirm := reminder.FormatConfirmation(rem, now)
-						if reply == "" {
-							reply = confirm
-						} else {
-							reply += "\n" + confirm
-						}
-					}
+				id, saveErr := reminder.Save(a.db, rem)
+				if saveErr != nil {
+					log.Printf("Agent.respond: save reminder error: %v", saveErr)
+					reply = "Не получилось сохранить напоминание. Попробуй позже."
 				} else {
+					savedReminderID = id
 					confirm := reminder.FormatConfirmation(rem, now)
 					if reply == "" {
 						reply = confirm
@@ -407,15 +440,98 @@ func (a *Agent) respond(m models.Message, direct bool) error {
 					}
 				}
 			}
+		} else if reminder.IsReminderRequest(userText, a.botUsername) && strings.TrimSpace(reply) != reminder.AskTimeText {
+			// Gemini ответил без валидного тега (например, "У" или ложное обещание):
+			// не обещаем напомнить без записи в БД — просим уточнить.
+			reply = reminder.UnclearReminderText
 		}
 	}
 	if reply == "" {
+		if draftSeq != 0 {
+			pending.ClearDraft(m.Chat.ID, userID, draftSeq)
+		}
 		return errors.New("empty llm reply")
 	}
 
+	sentID, err := a.sendReminderReply(m, userRole, userText, reply, savedReminderID, factsToSave)
+	if err != nil {
+		if draftSeq != 0 {
+			pending.ClearDraft(m.Chat.ID, userID, draftSeq)
+		}
+		return err
+	}
+	if draftSeq != 0 && sentID != 0 {
+		pending.SetPromptMessageID(m.Chat.ID, userID, draftSeq, sentID)
+	}
+	if savedReminderID > 0 {
+		pending.Clear(m.Chat.ID, userID)
+	}
+	a.maybeRunAutoCommand(m, autoCommand)
+	return nil
+}
+
+func (a *Agent) respondLocalReminder(m models.Message, userRole, userText string, parsed *reminder.ParsedReminder, match *reminder.FollowUpMatch, now time.Time) error {
+	pending := a.getPendingReminders()
+	userID := tgUserID(m.From)
+	fromFollow := match != nil
+	if clarification, needClarify := reminder.ClarificationFor(parsed); needClarify {
+		var draftSeq uint64
+		if parsed.NeedsTime || parsed.NeedsText {
+			draftSeq = pending.SaveDraft(m.Chat.ID, userID, parsed, now)
+		} else if !fromFollow && parsed.InPast {
+			pending.Clear(m.Chat.ID, userID)
+		}
+		sentID, err := a.sendReminderReply(m, userRole, userText, clarification, 0, nil)
+		if err != nil {
+			if draftSeq != 0 {
+				pending.ClearDraft(m.Chat.ID, userID, draftSeq)
+			}
+			return err
+		}
+		if draftSeq != 0 && sentID != 0 {
+			pending.SetPromptMessageID(m.Chat.ID, userID, draftSeq, sentID)
+		}
+		return nil
+	}
+
+	rem := reminder.Reminder{
+		ChatID:      m.Chat.ID,
+		UserID:      userID,
+		UserMention: reminder.UserMention(m.From),
+		Text:        parsed.Text,
+		EventAt:     parsed.EventAt,
+		RemindAt:    parsed.RemindAt,
+		CreatedAt:   now,
+	}
+	id, err := reminder.Save(a.db, rem)
+	if err != nil {
+		if match != nil {
+			match.Restore()
+		}
+		log.Printf("Agent.respondLocalReminder: save reminder error: %v", err)
+		_, sendErr := a.sendReminderReply(m, userRole, userText, "Не получилось сохранить напоминание. Попробуй позже.", 0, nil)
+		return sendErr
+	}
+
+	confirm := reminder.FormatConfirmation(rem, now)
+	if _, err := a.sendReminderReply(m, userRole, userText, confirm, id, nil); err != nil {
+		if match != nil {
+			match.Restore()
+		}
+		return err
+	}
+	if match != nil {
+		match.Commit()
+	} else {
+		pending.Clear(m.Chat.ID, userID)
+	}
+	return nil
+}
+
+func (a *Agent) sendReminderReply(m models.Message, userRole, userText, reply string, savedReminderID int64, factsToSave []storage.GeminiUserFact) (int, error) {
 	if a.bot == nil {
 		saveGeminiArtifacts(a.db, m.Chat.ID, m.From, userRole, userText, reply, 0, factsToSave, a.now())
-		return nil
+		return 0, nil
 	}
 
 	sentID, sendErr := tg.SendRaw(m.Chat.ID, reply, a.bot, m.ID)
@@ -425,9 +541,8 @@ func (a *Agent) respond(m models.Message, direct bool) error {
 				log.Printf("Agent.respond: rollback reminder %d error: %v", savedReminderID, delErr)
 			}
 		}
-		return sendErr
+		return 0, sendErr
 	}
 	saveGeminiArtifacts(a.db, m.Chat.ID, m.From, userRole, userText, reply, sentID, factsToSave, a.now())
-	a.maybeRunAutoCommand(m, autoCommand)
-	return nil
+	return sentID, nil
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/denis1011101/super_cm_bot/internal/game"
 	"github.com/denis1011101/super_cm_bot/internal/gemini"
+	"github.com/denis1011101/super_cm_bot/internal/reminder"
 	"github.com/denis1011101/super_cm_bot/internal/storage"
 	"github.com/denis1011101/super_cm_bot/internal/tg"
 	telegram "github.com/go-telegram/bot"
@@ -45,28 +46,32 @@ func parseCommand(text, selfUsername string) (cmd string, args []string, ok bool
 
 // Router dispatches incoming Telegram updates to game commands, reminders, memory commands, and Gemini.
 type Router struct {
-	db             *sql.DB
-	messenger      *tg.Messenger
-	chatID         int64
-	selfID         int64
-	selfUsername   string
-	game           *game.Service
-	gemini         *gemini.Agent
-	echoDelay      func() time.Duration
-	commandHandler map[string]commandFunc
+	db               *sql.DB
+	messenger        *tg.Messenger
+	chatID           int64
+	selfID           int64
+	selfUsername     string
+	game             *game.Service
+	gemini           *gemini.Agent
+	pendingReminders *reminder.PendingStore
+	now              func() time.Time
+	echoDelay        func() time.Duration
+	commandHandler   map[string]commandFunc
 }
 
 // Config configures a Router instance.
 type Config struct {
-	DB           *sql.DB
-	Messenger    *tg.Messenger
-	ChatID       int64
-	SelfID       int64
-	SelfUsername string
-	Game         *game.Service
-	Scheduler    *game.SelectionScheduler
-	Gemini       *gemini.Agent
-	EchoDelay    func() time.Duration
+	DB               *sql.DB
+	Messenger        *tg.Messenger
+	ChatID           int64
+	SelfID           int64
+	SelfUsername     string
+	Game             *game.Service
+	Scheduler        *game.SelectionScheduler
+	Gemini           *gemini.Agent
+	PendingReminders *reminder.PendingStore
+	Now              func() time.Time
+	EchoDelay        func() time.Duration
 }
 
 func defaultEchoDelay() time.Duration {
@@ -78,6 +83,14 @@ func New(cfg Config) *Router {
 	if echoDelay == nil {
 		echoDelay = defaultEchoDelay
 	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	pendingReminders := cfg.PendingReminders
+	if pendingReminders == nil {
+		pendingReminders = reminder.NewPendingStore()
+	}
 
 	chooseGiga := cfg.Game.ChooseGiga
 	chooseUnh := cfg.Game.ChooseUnhandsome
@@ -87,14 +100,16 @@ func New(cfg Config) *Router {
 	}
 
 	r := &Router{
-		db:           cfg.DB,
-		messenger:    cfg.Messenger,
-		chatID:       cfg.ChatID,
-		selfID:       cfg.SelfID,
-		selfUsername: cfg.SelfUsername,
-		game:         cfg.Game,
-		gemini:       cfg.Gemini,
-		echoDelay:    echoDelay,
+		db:               cfg.DB,
+		messenger:        cfg.Messenger,
+		chatID:           cfg.ChatID,
+		selfID:           cfg.SelfID,
+		selfUsername:     cfg.SelfUsername,
+		game:             cfg.Game,
+		gemini:           cfg.Gemini,
+		pendingReminders: pendingReminders,
+		now:              nowFn,
+		echoDelay:        echoDelay,
 	}
 
 	r.commandHandler = map[string]commandFunc{
@@ -204,11 +219,7 @@ func (r *Router) handleGroupMessage(update models.Update) {
 		return
 	}
 
-	if r.gemini == nil {
-		return
-	}
-
-	// Если нас тегают или отвечают на наше сообщение -> immediate Gemini.
+	// Если нас тегают или отвечают на наше сообщение -> прямой запрос.
 	isMention := false
 	if update.Message.Text != "" && r.selfUsername != "" {
 		isMention = strings.Contains(strings.ToLower(update.Message.Text), "@"+strings.ToLower(r.selfUsername))
@@ -217,9 +228,18 @@ func (r *Router) handleGroupMessage(update models.Update) {
 		update.Message.ReplyToMessage.From != nil &&
 		update.Message.ReplyToMessage.From.ID == r.selfID
 
-	if isMention || isReplyToBot {
+	direct := isMention || isReplyToBot
+	if r.gemini == nil {
+		reminder.HandleDirectMessage(r.db, r.messenger, r.pendingReminders, *update.Message, r.selfUsername, direct, r.now())
+		return
+	}
+
+	if direct {
 		_ = r.gemini.TryRespondImmediate(*update.Message)
 	} else {
+		if reminder.HandleDirectMessage(r.db, r.messenger, r.pendingReminders, *update.Message, r.selfUsername, false, r.now()) {
+			return
+		}
 		_ = r.gemini.TryRespond(update, r.chatID)
 	}
 }

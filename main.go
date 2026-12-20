@@ -134,7 +134,6 @@ func main() {
 	messenger := tg.NewMessenger(bot, db)
 
 	holiday.StartReminderRoutine(db, bot, self.ID, specificChatID)
-	reminder.StartRoutine(db, messenger)
 	storage.StartBackupRoutine(db, &sync.Mutex{})
 	storage.CheckPenLength(db)
 	storage.StartGeminiMemoryCleanupRoutine(db, nil)
@@ -145,19 +144,24 @@ func main() {
 	selectionScheduler := gameSvc.NewSelectionScheduler(specificChatID)
 	go selectionScheduler.Run(context.Background())
 
+	pendingReminders := reminder.NewPendingStore()
+
 	geminiAgent := gemini.NewAgent(db, bot, self.Username)
+	geminiAgent.SetPendingReminders(pendingReminders)
 	startAgentBus(geminiAgent, self.Username)
 	geminiAgent.SetAutoCommandHandler(selectionScheduler.TryAutomatic)
+	reminder.StartRoutine(db, messenger, geminiAgent.GenerateReminderPhrase)
 
 	updateRouter := router.New(router.Config{
-		DB:           db,
-		Messenger:    messenger,
-		ChatID:       specificChatID,
-		SelfID:       self.ID,
-		SelfUsername: self.Username,
-		Game:         gameSvc,
-		Scheduler:    selectionScheduler,
-		Gemini:       geminiAgent,
+		DB:               db,
+		Messenger:        messenger,
+		ChatID:           specificChatID,
+		SelfID:           self.ID,
+		SelfUsername:     self.Username,
+		Game:             gameSvc,
+		Scheduler:        selectionScheduler,
+		Gemini:           geminiAgent,
+		PendingReminders: pendingReminders,
 	})
 	bot.RegisterHandlerMatchFunc(func(*models.Update) bool { return true }, updateRouter.HandleUpdate)
 	bot.Start(context.Background())
