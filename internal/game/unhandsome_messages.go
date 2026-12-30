@@ -93,11 +93,11 @@ var unhandsomeMessageSetsHoliday = []func(username string, diffSize int, newSize
 func randomUnhandsomeMessage(username string, diffSize int, newSize int, h holiday.Holiday) string {
 	messageSets := unhandsomeMessageSets
 	switch h {
-	case holiday.Christmas, holiday.OrthodoxChristmas:
+	case holiday.Christmas, holiday.ChristmasEve, holiday.OrthodoxChristmas, holiday.OrthodoxChristmasEve:
 		return fmt.Sprintf("🎅 Санта внёс @%s в список непристойных пидоров. Твой хуй стал короче на %d см. Теперь он %d см.", username, diffSize, newSize)
-	case holiday.NewYear, holiday.OldNewYear:
+	case holiday.NewYear, holiday.NewYearEve, holiday.OldNewYear, holiday.OldNewYearEve:
 		messageSets = unhandsomeMessageSetsHoliday
-	case holiday.ChineseNewYear:
+	case holiday.ChineseNewYear, holiday.ChineseNewYearEve:
 		return fmt.Sprintf("🐉 Дракон выбрал жертву: пидор дня @%s. Твой хуй стал короче на %d см. Теперь он %d см. 🧧", username, diffSize, newSize)
 	}
 	spin := rand.Intn(len(messageSets))

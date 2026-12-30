@@ -203,6 +203,24 @@ var migrations = []Migration{
 			);
 			`,
 	},
+	{
+		ID:   13,
+		Name: "add_game_joke_retry_state",
+		SQL: `
+			ALTER TABLE game_joke_state ADD COLUMN retry_eligible_day TEXT NOT NULL DEFAULT '';
+			ALTER TABLE game_joke_state ADD COLUMN retry_attempt_day TEXT NOT NULL DEFAULT '';
+			ALTER TABLE game_joke_state ADD COLUMN retry_forget_version INTEGER NOT NULL DEFAULT -1;
+
+			CREATE TABLE IF NOT EXISTS game_joke_retry_passes (
+				chat_id INTEGER NOT NULL,
+				day_key TEXT NOT NULL,
+				retry_at TEXT NOT NULL DEFAULT '',
+				started_at TEXT NOT NULL DEFAULT '',
+				completed_at TEXT NOT NULL DEFAULT '',
+				PRIMARY KEY (chat_id, day_key)
+			);
+			`,
+	},
 }
 
 // RunMigrations выполняет миграции, которые еще не были применены

@@ -42,8 +42,8 @@ func TestRunMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to count migrations: %v", err)
 	}
-	if count != 12 {
-		t.Fatalf("Expected 12 migrations to be applied, but count is %d", count)
+	if count != 13 {
+		t.Fatalf("Expected 13 migrations to be applied, but count is %d", count)
 	}
 
 	// Проверяем, что колонка is_active добавлена в таблицу pens
@@ -322,5 +322,82 @@ func TestIsActiveColumnDefault(t *testing.T) {
 
 	if !isActive {
 		t.Fatalf("Expected is_active to be TRUE by default, but got FALSE")
+	}
+}
+
+func TestMigration13UpgradesExistingV105GameJokeState(t *testing.T) {
+	dbPath := t.TempDir() + "/v105.db"
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open temp db: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	// Simulate an existing v1.0.5 database with migrations 1..12 applied (no retry columns/table yet).
+	if _, err := db.Exec(`
+		CREATE TABLE migrations (
+			id INTEGER PRIMARY KEY,
+			name TEXT,
+			applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE pens (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			pen_name TEXT,
+			tg_pen_id INTEGER,
+			tg_chat_id INTEGER,
+			pen_length INTEGER DEFAULT 0,
+			is_active BOOLEAN DEFAULT TRUE,
+			registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		);
+		CREATE TABLE game_jokes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			chat_id INTEGER NOT NULL,
+			user_id INTEGER NOT NULL DEFAULT 0,
+			category TEXT NOT NULL,
+			text TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			expires_at TIMESTAMP NOT NULL
+		);
+		CREATE TABLE game_joke_state (
+			chat_id INTEGER NOT NULL,
+			user_id INTEGER NOT NULL DEFAULT 0,
+			last_attempt_day TEXT NOT NULL DEFAULT '',
+			last_generated_day TEXT NOT NULL DEFAULT '',
+			forget_version INTEGER NOT NULL DEFAULT 0,
+			blocked_until TEXT NOT NULL DEFAULT '',
+			temp_429_count INTEGER NOT NULL DEFAULT 0,
+			updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (chat_id, user_id)
+		);
+	`); err != nil {
+		t.Fatalf("seed v1.0.5 schema: %v", err)
+	}
+	for id := 1; id <= 12; id++ {
+		if _, err := db.Exec(`INSERT INTO migrations (id, name) VALUES (?, ?)`, id, "legacy"); err != nil {
+			t.Fatalf("insert migration %d: %v", id, err)
+		}
+	}
+	if _, err := db.Exec(
+		`INSERT INTO game_joke_state (chat_id, user_id, last_attempt_day, last_generated_day, forget_version)
+		VALUES (-100, 42, '2026-12-30', '', 3)`,
+	); err != nil {
+		t.Fatalf("seed v1.0.5 state: %v", err)
+	}
+
+	if err := storage.RunMigrations(db); err != nil {
+		t.Fatalf("RunMigrations upgrade to 13 failed: %v", err)
+	}
+
+	st, err := storage.GetGameJokeFullState(db, -100, 42)
+	if err != nil {
+		t.Fatalf("GetGameJokeFullState after upgrade: %v", err)
+	}
+	if st.LastAttemptDay != "2026-12-30" || st.LastGeneratedDay != "" || st.ForgetVersion != 3 ||
+		st.RetryEligibleDay != "" || st.RetryAttemptDay != "" || st.RetryForgetVersion != -1 {
+		t.Fatalf("unexpected upgraded state: %+v", st)
+	}
+
+	if _, found, err := storage.GetGameJokeRetryPassState(db, -100, "2026-12-30"); err != nil || found {
+		t.Fatalf("expected no retry pass row after upgrade, found=%v err=%v", found, err)
 	}
 }

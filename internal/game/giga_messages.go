@@ -91,11 +91,11 @@ var gigaMessageSetsHoliday = []func(username string, diffSize int, newSize int) 
 func randomGigaMessage(username string, diffSize int, newSize int, h holiday.Holiday) string {
 	messageSets := gigaMessageSets
 	switch h {
-	case holiday.Christmas, holiday.OrthodoxChristmas:
+	case holiday.Christmas, holiday.ChristmasEve, holiday.OrthodoxChristmas, holiday.OrthodoxChristmasEve:
 		return fmt.Sprintf("🔔 Колокольчики прозвенели, рождественский гигачад найден!\n🎁 @%s, тебе выпало +%d см. Теперь у тебя %d см.", username, diffSize, newSize)
-	case holiday.NewYear, holiday.OldNewYear:
+	case holiday.NewYear, holiday.NewYearEve, holiday.OldNewYear, holiday.OldNewYearEve:
 		messageSets = gigaMessageSetsHoliday
-	case holiday.ChineseNewYear:
+	case holiday.ChineseNewYear, holiday.ChineseNewYearEve:
 		return fmt.Sprintf("🐉 Дракон проснулся, китайский гигачад найден!\n🧧 @%s, тебе выпало +%d см. Теперь у тебя %d см.", username, diffSize, newSize)
 	}
 	spin := rand.Intn(len(messageSets))
@@ -104,7 +104,7 @@ func randomGigaMessage(username string, diffSize int, newSize int, h holiday.Hol
 
 func skipGigaMessage(h holiday.Holiday) string {
 	if h.IsChristmas() {
-		return "🎅 Санта забрал мешок с сантиметрами. Сегодня обойдёмся без гигачада. С Рождеством!"
+		return "🎅 Санта забрал мешок с сантиметрами. Сегодня обойдёмся без гигачада. " + h.Greeting()
 	}
 	text := "Я блять тут альфа! +10 000 к моему хую! Так что пошли нахуй 👿"
 	if greeting := h.Greeting(); greeting != "" {

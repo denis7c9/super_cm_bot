@@ -18,11 +18,12 @@ const chineseNewYearReminderKind = "chinese_new_year_dates"
 // Нового года: они не заданы, а до самой ранней возможной даты осталась неделя.
 // Окно закрывается в конце февраля, позже напоминать уже бессмысленно.
 func ChineseNewYearReminderDue(now time.Time) bool {
-	if _, ok := ChineseNewYearDate(now.Year()); ok {
+	local := now.In(Location())
+	if _, ok := ChineseNewYearDate(local.Year()); ok {
 		return false
 	}
-	return (now.Month() == time.January && now.Day() >= ChineseNewYearReminderDay) ||
-		now.Month() == time.February
+	return (local.Month() == time.January && local.Day() >= ChineseNewYearReminderDay) ||
+		local.Month() == time.February
 }
 
 // AnnounceMissingChineseNewYearDates пишет в чат один раз в год, если даты
@@ -32,7 +33,7 @@ func AnnounceMissingChineseNewYearDates(db *sql.DB, bot *telegram.Bot, botID, ch
 	if !ChineseNewYearReminderDue(now) {
 		return nil
 	}
-	year := now.Year()
+	year := now.In(Location()).Year()
 
 	tx, err := db.Begin()
 	if err != nil {

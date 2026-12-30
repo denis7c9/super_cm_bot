@@ -301,3 +301,130 @@ func TestSaveGameJokeBatch_CapsPerCategoryKeepingNewest(t *testing.T) {
 		t.Fatalf("count = %d (err=%v), want 2", count, err)
 	}
 }
+
+func TestClaimGameJokeRetryAttempt_AtomicEligibilityChecks(t *testing.T) {
+	db := setupGameJokesDB(t)
+	const (
+		chatID = int64(-6001)
+		dayKey = "2026-12-30"
+	)
+	now := time.Date(2026, time.December, 30, 8, 0, 0, 0, time.UTC)
+
+	// Shared set (user_id=0): eligible -> first claim succeeds, second returns false.
+	if err := storage.MarkGameJokeRetryEligible(db, chatID, 0, dayKey, 0, now); err != nil {
+		t.Fatalf("mark shared retry eligible: %v", err)
+	}
+	claimed, err := storage.ClaimGameJokeRetryAttempt(db, chatID, 0, dayKey, 0, now)
+	if err != nil || !claimed {
+		t.Fatalf("shared first claim = (%v, %v), want (true, nil)", claimed, err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 0, dayKey, 0, now)
+	if err != nil || claimed {
+		t.Fatalf("shared duplicate claim = (%v, %v), want (false, nil)", claimed, err)
+	}
+
+	// Player 1: /forgetme runs between reading forget_version and claiming retry.
+	if err := storage.MarkGameJokeRetryEligible(db, chatID, 1, dayKey, 0, now); err != nil {
+		t.Fatalf("mark player 1 retry eligible: %v", err)
+	}
+	if _, err := storage.ForgetGeminiUser(db, chatID, &models.User{ID: 1, FirstName: "Alice"}); err != nil {
+		t.Fatalf("forget player 1: %v", err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 1, dayKey, 0, now)
+	if err != nil || claimed {
+		t.Fatalf("forgotten player claim with stale version = (%v, %v), want (false, nil)", claimed, err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 1, dayKey, 1, now)
+	if err != nil || claimed {
+		t.Fatalf("forgotten player claim with new version = (%v, %v), want (false, nil)", claimed, err)
+	}
+
+	// Player 2: retry_forget_version mismatch rejected even if retry_eligible_day matches.
+	if err := storage.MarkGameJokeRetryEligible(db, chatID, 2, dayKey, 0, now); err != nil {
+		t.Fatalf("mark player 2 retry eligible: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE game_joke_state SET forget_version = 2 WHERE chat_id = ? AND user_id = 2`, chatID); err != nil {
+		t.Fatalf("bump player 2 forget_version: %v", err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 2, dayKey, 0, now)
+	if err != nil || claimed {
+		t.Fatalf("version-mismatch claim (stale expected) = (%v, %v), want (false, nil)", claimed, err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 2, dayKey, 2, now)
+	if err != nil || claimed {
+		t.Fatalf("version-mismatch claim (retry_forget_version differs) = (%v, %v), want (false, nil)", claimed, err)
+	}
+
+	// Player 3: already generated today rejected.
+	if err := storage.MarkGameJokeRetryEligible(db, chatID, 3, dayKey, 0, now); err != nil {
+		t.Fatalf("mark player 3 retry eligible: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE game_joke_state SET last_generated_day = ? WHERE chat_id = ? AND user_id = 3`, dayKey, chatID); err != nil {
+		t.Fatalf("mark player 3 generated: %v", err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 3, dayKey, 0, now)
+	if err != nil || claimed {
+		t.Fatalf("already-generated player claim = (%v, %v), want (false, nil)", claimed, err)
+	}
+
+	// Player 4: yesterday's retry_eligible_day rejected.
+	if err := storage.MarkGameJokeRetryEligible(db, chatID, 4, "2026-12-29", 0, now); err != nil {
+		t.Fatalf("mark player 4 yesterday eligible: %v", err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 4, dayKey, 0, now)
+	if err != nil || claimed {
+		t.Fatalf("yesterday player claim = (%v, %v), want (false, nil)", claimed, err)
+	}
+
+	// Player 5: valid eligible player succeeds once and writes retry_attempt_day.
+	if err := storage.MarkGameJokeRetryEligible(db, chatID, 5, dayKey, 0, now); err != nil {
+		t.Fatalf("mark player 5 retry eligible: %v", err)
+	}
+	claimed, err = storage.ClaimGameJokeRetryAttempt(db, chatID, 5, dayKey, 0, now)
+	if err != nil || !claimed {
+		t.Fatalf("player 5 valid claim = (%v, %v), want (true, nil)", claimed, err)
+	}
+	st, err := storage.GetGameJokeFullState(db, chatID, 5)
+	if err != nil {
+		t.Fatalf("get player 5 state: %v", err)
+	}
+	if st.RetryAttemptDay != dayKey {
+		t.Fatalf("player 5 retry_attempt_day = %q, want %q", st.RetryAttemptDay, dayKey)
+	}
+}
+
+func TestGameJokeRetryPassLifecycle(t *testing.T) {
+	db := setupGameJokesDB(t)
+	const (
+		chatID = int64(-6002)
+		dayKey = "2026-12-30"
+	)
+	retryAt := time.Date(2026, time.December, 30, 8, 0, 0, 0, time.UTC)
+
+	if eff, sched, err := storage.ScheduleGameJokeRetryPass(db, chatID, dayKey, retryAt); err != nil || !sched || !eff.Equal(retryAt) {
+		t.Fatalf("schedule = (%v, %v, %v), want (%v, true, nil)", eff, sched, err, retryAt)
+	}
+	if claimed, err := storage.ClaimGameJokeRetryPass(db, chatID, dayKey, retryAt.Add(-time.Second)); err != nil || claimed {
+		t.Fatalf("early claim = (%v, %v), want (false, nil)", claimed, err)
+	}
+	if claimed, err := storage.ClaimGameJokeRetryPass(db, chatID, dayKey, retryAt); err != nil || !claimed {
+		t.Fatalf("due claim = (%v, %v), want (true, nil)", claimed, err)
+	}
+	st, found, err := storage.GetGameJokeRetryPassState(db, chatID, dayKey)
+	if err != nil || !found || st.StartedAt.IsZero() || !st.CompletedAt.IsZero() {
+		t.Fatalf("after claim state = (%+v, found=%v, err=%v)", st, found, err)
+	}
+	if err := storage.CompleteGameJokeRetryPass(db, chatID, dayKey, retryAt.Add(time.Minute)); err != nil {
+		t.Fatalf("complete retry pass: %v", err)
+	}
+	st, found, err = storage.GetGameJokeRetryPassState(db, chatID, dayKey)
+	if err != nil || !found || st.CompletedAt.IsZero() {
+		t.Fatalf("after complete state = (%+v, found=%v, err=%v)", st, found, err)
+	}
+	if eff, sched, err := storage.ScheduleGameJokeRetryPass(db, chatID, dayKey, retryAt.Add(time.Hour)); err != nil || sched || !eff.IsZero() {
+		t.Fatalf("reschedule after complete = (%v, %v, %v), want (zero, false, nil)", eff, sched, err)
+	}
+	if claimed, err := storage.ClaimGameJokeRetryPass(db, chatID, dayKey, retryAt.Add(time.Hour)); err != nil || claimed {
+		t.Fatalf("claim after complete = (%v, %v), want (false, nil)", claimed, err)
+	}
+}
