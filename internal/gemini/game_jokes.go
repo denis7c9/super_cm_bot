@@ -29,6 +29,7 @@ const (
 	gameJokeDefaultStartupDelay       = 15 * time.Second
 	gameJokeDefaultInterDelay         = 2 * time.Second
 	gameJokeDefaultTempRateLimitPause = 5 * time.Minute
+	gameJokeDefaultRetryDelay         = 3 * time.Hour
 	gameJokeMaxTempResumesPerDay      = 2
 	gameJokeDefaultMaxPlayers         = 20
 	gameJokeMaxConsecutiveErrors      = 3
@@ -362,6 +363,11 @@ func buildGameJokePrompts(input GameJokePromptInput) (systemPrompt, userPrompt s
 		usr.WriteString("Праздник: ")
 		usr.WriteString(hName)
 		usr.WriteString("\n")
+		if input.Holiday.IsEve() {
+			usr.WriteString("Поздравлять только с наступающим; не писать, что праздник уже наступил.\n")
+		} else {
+			usr.WriteString("Если уместно поздравление, использовать форму «с наступившим».\n")
+		}
 	}
 
 	if hints := pickGameJokeThemeHints(3); len(hints) > 0 {
@@ -451,16 +457,26 @@ func russianSeason(m time.Month) string {
 
 func russianHolidayName(h holiday.Holiday) string {
 	switch h {
+	case holiday.ChristmasEve:
+		return "канун Рождества (праздник ещё не наступил)"
 	case holiday.Christmas:
-		return "Рождество"
+		return "Рождество (уже наступило)"
+	case holiday.OrthodoxChristmasEve:
+		return "канун православного Рождества (сочельник, праздник ещё не наступил)"
 	case holiday.OrthodoxChristmas:
-		return "Православное Рождество"
+		return "Православное Рождество (уже наступило)"
+	case holiday.NewYearEve:
+		return "канун Нового года (праздник ещё не наступил)"
 	case holiday.NewYear:
-		return "Новый год"
+		return "Новый год (уже наступил)"
+	case holiday.OldNewYearEve:
+		return "канун Старого Нового года (праздник ещё не наступил)"
 	case holiday.OldNewYear:
-		return "Старый Новый год"
+		return "Старый Новый год (уже наступил)"
+	case holiday.ChineseNewYearEve:
+		return "канун Китайского Нового года (праздник ещё не наступил)"
 	case holiday.ChineseNewYear:
-		return "Китайский Новый год"
+		return "Китайский Новый год (уже наступил)"
 	default:
 		return ""
 	}
@@ -611,6 +627,7 @@ type GameJokeRefresherConfig struct {
 	NoStartupDelay    bool
 	InterRequestDelay time.Duration
 	NoInterDelay      bool
+	RetryDelay        time.Duration // optional override for the single daily catch-up pass delay; defaults to 3h
 	MaxPlayersPerRun  int
 }
 
@@ -618,10 +635,13 @@ type GameJokeRefresherConfig struct {
 type GameJokeRefreshStats struct {
 	SharedGenerated    bool
 	SharedSkipped      bool
+	SharedFailed       bool
 	PlayersGenerated   int
 	PlayersSkipped     int
 	PlayersDiscarded   int
 	PlayersFailed      int
+	IsRetryPass        bool
+	RetryScheduledAt   time.Time
 	StoppedOnQuota     bool
 	QuotaBlockedUntil  time.Time
 	AbortedOnDayChange bool
@@ -640,6 +660,7 @@ type GameJokeRefresher struct {
 	ttl               time.Duration
 	startupDelay      time.Duration
 	interRequestDelay time.Duration
+	retryDelay        time.Duration
 	maxPlayersPerRun  int
 
 	// passMu serializes the scheduled pass and new-player refills, so they never
@@ -678,6 +699,10 @@ func NewGameJokeRefresher(cfg GameJokeRefresherConfig) *GameJokeRefresher {
 	if maxPlayers <= 0 {
 		maxPlayers = gameJokeDefaultMaxPlayers
 	}
+	retryDelay := cfg.RetryDelay
+	if retryDelay <= 0 {
+		retryDelay = gameJokeDefaultRetryDelay
+	}
 	return &GameJokeRefresher{
 		db:                cfg.DB,
 		chatID:            cfg.ChatID,
@@ -687,6 +712,7 @@ func NewGameJokeRefresher(cfg GameJokeRefresherConfig) *GameJokeRefresher {
 		ttl:               cfg.TTL,
 		startupDelay:      startupDelay,
 		interRequestDelay: interDelay,
+		retryDelay:        retryDelay,
 		maxPlayersPerRun:  maxPlayers,
 	}
 }
@@ -783,7 +809,14 @@ func (r *GameJokeRefresher) Run(ctx context.Context) {
 			continue
 		}
 
-		wait := next.Sub(after)
+		target := next
+		if !stats.StoppedOnQuota && !stats.RetryScheduledAt.IsZero() &&
+			stats.RetryScheduledAt.Before(dayEnd) &&
+			stats.RetryScheduledAt.Before(target) {
+			target = stats.RetryScheduledAt
+		}
+
+		wait := target.Sub(after)
 		if wait < 0 {
 			wait = 0
 		}
@@ -838,6 +871,10 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 	r.passMu.Lock()
 	defer r.passMu.Unlock()
 
+	if ctx.Err() != nil {
+		return stats
+	}
+
 	env := r.dayEnv(now)
 	currentNow, dayRolledOver := env.currentNow, env.dayRolledOver
 
@@ -861,6 +898,41 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 		stats.StoppedOnQuota = true
 		stats.QuotaBlockedUntil = blockedUntil
 		return stats
+	}
+
+	if dayRolledOver() {
+		stats.AbortedOnDayChange = true
+		return stats
+	}
+
+	// Check persisted single catch-up pass state for today's retryable failed sets.
+	retryState, retryFound, retryErr := storage.GetGameJokeRetryPassState(r.db, r.chatID, dayKey)
+	if retryErr != nil {
+		log.Printf("GameJokeRefresher: get retry pass state error: %v", retryErr)
+	}
+	isRetryPass := false
+	if retryFound && retryState.CompletedAt.IsZero() {
+		if retryState.StartedAt.IsZero() && !retryState.RetryAt.IsZero() {
+			if !currentNow().Before(retryState.RetryAt) {
+				if ctx.Err() != nil {
+					return stats
+				}
+				claimed, claimErr := storage.ClaimGameJokeRetryPass(r.db, r.chatID, dayKey, currentNow())
+				if claimErr != nil {
+					log.Printf("GameJokeRefresher: claim retry pass error: %v", claimErr)
+				} else if claimed {
+					isRetryPass = true
+					stats.IsRetryPass = true
+					log.Printf("GameJokeRefresher: starting single daily catch-up pass for failed sets (day=%s)", dayKey)
+				}
+			} else {
+				stats.RetryScheduledAt = retryState.RetryAt
+			}
+		} else if !retryState.StartedAt.IsZero() {
+			isRetryPass = true
+			stats.IsRetryPass = true
+			log.Printf("GameJokeRefresher: resuming single daily catch-up pass for remaining failed sets (day=%s)", dayKey)
+		}
 	}
 
 	// Bound the pass to the current Yekaterinburg day so an in-flight batch crossing
@@ -889,47 +961,96 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 		stats.AbortedOnDayChange = true
 		return stats
 	}
-	sharedDay, _, err := storage.GetGameJokeState(r.db, r.chatID, 0)
+	sharedState, err := storage.GetGameJokeFullState(r.db, r.chatID, 0)
 	if err != nil {
 		log.Printf("GameJokeRefresher: get shared state error: %v", err)
-	} else if sharedDay == dayKey {
-		stats.SharedSkipped = true
 	} else {
-		// Record attempt BEFORE calling the API so failures cannot re-spend budget on restart.
-		if markErr := storage.MarkGameJokeAttemptDay(r.db, r.chatID, 0, dayKey, currentNow()); markErr != nil {
-			log.Printf("GameJokeRefresher: mark shared attempt day error: %v", markErr)
+		runShared := false
+		if isRetryPass {
+			runShared = isSetEligibleForRetry(sharedState, 0, dayKey)
 		} else {
-			madeRequest = true
-			jokes, winningModel, err := r.generateGameJokes(passCtx, GameJokePromptInput{
-				IsPersonal: false,
-				Now:        localNow,
-				Holiday:    currentHoliday,
-			}, preferredModel)
-			if dayRolledOver() {
-				stats.AbortedOnDayChange = true
-				return stats
+			runShared = sharedState.LastAttemptDay != dayKey
+		}
+		if !runShared {
+			stats.SharedSkipped = true
+		} else {
+			// Record attempt (main or atomic single retry claim) BEFORE calling the API
+			// so failures/restarts/concurrent /forgetme cannot re-spend budget.
+			canRunShared := false
+			if isRetryPass {
+				claimed, claimErr := storage.ClaimGameJokeRetryAttempt(r.db, r.chatID, 0, dayKey, 0, currentNow())
+				if claimErr != nil {
+					log.Printf("GameJokeRefresher: claim shared retry attempt error: %v", claimErr)
+				} else if !claimed {
+					stats.SharedSkipped = true
+				} else {
+					canRunShared = true
+				}
+			} else {
+				if markErr := storage.MarkGameJokeAttemptDay(r.db, r.chatID, 0, dayKey, currentNow()); markErr != nil {
+					log.Printf("GameJokeRefresher: mark shared attempt day error: %v", markErr)
+				} else {
+					canRunShared = true
+				}
 			}
-			if err != nil {
-				if errors.Is(err, errGameJokesQuotaExhausted) {
-					stats.QuotaBlockedUntil = r.recordQuotaStop(err, dayKey, currentNow(), dayEnd)
-					stats.StoppedOnQuota = true
-					log.Printf("GameJokeRefresher: stopping daily pass on quota/rate limit")
+			if canRunShared {
+				madeRequest = true
+				jokes, winningModel, err := r.generateGameJokes(passCtx, GameJokePromptInput{
+					IsPersonal: false,
+					Now:        localNow,
+					Holiday:    currentHoliday,
+				}, preferredModel)
+				if dayRolledOver() {
+					stats.AbortedOnDayChange = true
 					return stats
 				}
-				// Count the whole batch once, even if the last model returned unusable text.
-				consecutiveErrors++
-				log.Printf("GameJokeRefresher: shared batch generation failed: %v", err)
-			} else {
-				jokes = r.dropSeenPhrases(0, jokes, currentNow())
-				saved, _, saveErr := storage.SaveGameJokeBatch(r.db, r.chatID, 0, dayKey, 0, jokes, currentNow(), expiresAt)
-				if saveErr != nil {
-					log.Printf("GameJokeRefresher: save shared batch error: %v", saveErr)
-				} else if saved > 0 {
-					stats.SharedGenerated = true
-					if winningModel != "" {
-						preferredModel = winningModel
+				if err != nil {
+					if errors.Is(err, errGameJokesQuotaExhausted) {
+						stats.QuotaBlockedUntil = r.recordQuotaStop(err, dayKey, currentNow(), dayEnd)
+						stats.StoppedOnQuota = true
+						if isRetryPass && !stats.QuotaBlockedUntil.Before(dayEnd) {
+							r.completeRetryPass(dayKey, currentNow())
+						}
+						log.Printf("GameJokeRefresher: stopping daily pass on quota/rate limit")
+						return stats
 					}
-					log.Printf("GameJokeRefresher: saved %d shared jokes for day=%s", saved, dayKey)
+					if ctx.Err() != nil {
+						return stats
+					}
+					// Count the whole batch once, even if the last model returned unusable text.
+					stats.SharedFailed = true
+					consecutiveErrors++
+					if !isRetryPass && geminiBlockedResponseError(err) == nil {
+						if rErr := storage.MarkGameJokeRetryEligible(r.db, r.chatID, 0, dayKey, 0, currentNow()); rErr != nil {
+							log.Printf("GameJokeRefresher: mark shared retry eligible error: %v", rErr)
+						}
+					}
+					log.Printf("GameJokeRefresher: shared batch generation failed: %v", err)
+				} else {
+					jokes = r.dropSeenPhrases(0, jokes, currentNow())
+					saved, _, saveErr := storage.SaveGameJokeBatch(r.db, r.chatID, 0, dayKey, 0, jokes, currentNow(), expiresAt)
+					if saveErr != nil {
+						stats.SharedFailed = true
+						if !isRetryPass {
+							if rErr := storage.MarkGameJokeRetryEligible(r.db, r.chatID, 0, dayKey, 0, currentNow()); rErr != nil {
+								log.Printf("GameJokeRefresher: mark shared retry eligible error: %v", rErr)
+							}
+						}
+						log.Printf("GameJokeRefresher: save shared batch error: %v", saveErr)
+					} else if saved > 0 {
+						stats.SharedGenerated = true
+						if winningModel != "" {
+							preferredModel = winningModel
+						}
+						log.Printf("GameJokeRefresher: saved %d shared jokes for day=%s", saved, dayKey)
+					} else {
+						stats.SharedFailed = true
+						if !isRetryPass {
+							if rErr := storage.MarkGameJokeRetryEligible(r.db, r.chatID, 0, dayKey, 0, currentNow()); rErr != nil {
+								log.Printf("GameJokeRefresher: mark shared retry eligible error: %v", rErr)
+							}
+						}
+					}
 				}
 			}
 		}
@@ -959,22 +1080,32 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 		}
 		if consecutiveErrors >= gameJokeMaxConsecutiveErrors {
 			log.Printf("GameJokeRefresher: stopping daily pass after %d consecutive generation failures", consecutiveErrors)
-			return stats
+			break
 		}
 
-		// Read state (including forgetVersion) BEFORE marking attempt or loading user facts.
-		lastAttemptDay, forgetVersion, err := storage.GetGameJokeState(r.db, r.chatID, player.UserID)
+		// Read state (including forgetVersion and retry eligibility) BEFORE marking attempt or loading user facts.
+		st, err := storage.GetGameJokeFullState(r.db, r.chatID, player.UserID)
 		if err != nil {
 			log.Printf("GameJokeRefresher: get state for user=%d error: %v", player.UserID, err)
 			stats.PlayersFailed++
 			continue
 		}
-		if lastAttemptDay == dayKey {
-			stats.PlayersSkipped++
-			continue
-		}
-		if remainingBudget <= 0 {
-			break
+		if isRetryPass {
+			// Catch-up strictly retries only today's retryable failures that were not
+			// blocked by safety or invalidated by /forgetme. Never pull in unattempted
+			// players or already-succeeded sets.
+			if !isSetEligibleForRetry(st, player.UserID, dayKey) {
+				stats.PlayersSkipped++
+				continue
+			}
+		} else {
+			if st.LastAttemptDay == dayKey {
+				stats.PlayersSkipped++
+				continue
+			}
+			if remainingBudget <= 0 {
+				break
+			}
 		}
 
 		if madeRequest && r.interRequestDelay > 0 {
@@ -990,21 +1121,58 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 			return stats
 		}
 
-		res := r.attemptPlayer(passCtx, env, player, forgetVersion, preferredModel, &stats)
-		if res.started {
+		res := r.attemptPlayer(passCtx, env, player, st.ForgetVersion, preferredModel, isRetryPass, !isRetryPass, &stats)
+		if res.started && !isRetryPass {
 			remainingBudget--
+		}
+		if res.started {
 			madeRequest = true
 		}
 		if res.winningModel != "" {
 			preferredModel = res.winningModel
 		}
-		if res.quotaStop || res.dayChanged {
+		if res.quotaStop {
+			if isRetryPass && !stats.QuotaBlockedUntil.Before(dayEnd) {
+				r.completeRetryPass(dayKey, currentNow())
+			}
+			return stats
+		}
+		if res.dayChanged {
 			return stats
 		}
 		if res.generationFailed {
 			consecutiveErrors++
-		} else if res.started {
+		} else if res.started && !res.discarded {
 			consecutiveErrors = 0
+		}
+	}
+
+	if isRetryPass && ctx.Err() == nil && !dayRolledOver() {
+		r.completeRetryPass(dayKey, currentNow())
+	}
+
+	// Schedule at most one catch-up pass 3h later when today's main pass has retryable
+	// failures. Existing schedules are never shifted forward by restarts.
+	if !isRetryPass && ctx.Err() == nil && !dayRolledOver() && !(retryFound && (!retryState.StartedAt.IsZero() || !retryState.CompletedAt.IsZero())) {
+		hasRetryable, failCheckErr := storage.HasRetryableGameJokeSetsForDay(r.db, r.chatID, dayKey)
+		if failCheckErr != nil {
+			log.Printf("GameJokeRefresher: check retryable sets error: %v", failCheckErr)
+		} else if hasRetryable {
+			scheduledAt := currentNow().Add(r.retryDelay)
+			if scheduledAt.Nanosecond() > 0 {
+				scheduledAt = scheduledAt.Truncate(time.Second).Add(time.Second)
+			}
+			if scheduledAt.Before(dayEnd) {
+				effectiveAt, scheduled, schedErr := storage.ScheduleGameJokeRetryPass(r.db, r.chatID, dayKey, scheduledAt)
+				if schedErr != nil {
+					log.Printf("GameJokeRefresher: schedule retry pass error: %v", schedErr)
+				} else if !effectiveAt.IsZero() {
+					stats.RetryScheduledAt = effectiveAt
+					if scheduled {
+						log.Printf("GameJokeRefresher: scheduled single catch-up pass for day=%s at=%s", dayKey, effectiveAt.In(r.loc).Format(time.RFC3339))
+					}
+				}
+			}
 		}
 	}
 
@@ -1056,31 +1224,67 @@ func (r *GameJokeRefresher) generateGameJokes(
 	return jokes, "", err
 }
 
+func isSetEligibleForRetry(st storage.GameJokeState, userID int64, dayKey string) bool {
+	if st.LastAttemptDay != dayKey || st.LastGeneratedDay == dayKey {
+		return false
+	}
+	if st.RetryEligibleDay != dayKey || st.RetryAttemptDay == dayKey {
+		return false
+	}
+	if userID != 0 && st.ForgetVersion != st.RetryForgetVersion {
+		return false
+	}
+	return true
+}
+
 // gameJokePlayerAttempt reports what one personal-set attempt did, so the caller
 // can keep its daily budget and consecutive-error accounting.
 type gameJokePlayerAttempt struct {
 	started          bool // the attempt was recorded in SQLite and spent budget
+	discarded        bool
 	quotaStop        bool
 	dayChanged       bool
 	generationFailed bool
 	winningModel     string
 }
 
+func (r *GameJokeRefresher) completeRetryPass(dayKey string, now time.Time) {
+	if err := storage.CompleteGameJokeRetryPass(r.db, r.chatID, dayKey, now); err != nil {
+		log.Printf("GameJokeRefresher: complete retry pass error: %v", err)
+	}
+}
+
 // attemptPlayer runs one personal-set attempt. The caller holds passMu and has
-// already checked that the player is unattempted today and budget remains.
+// already checked eligibility and budget.
 func (r *GameJokeRefresher) attemptPlayer(
 	ctx context.Context, env gameJokeDay, player storage.GameJokePlayer,
-	forgetVersion int64, preferredModel string, stats *GameJokeRefreshStats,
+	forgetVersion int64, preferredModel string, isRetryPass, allowMarkRetry bool,
+	stats *GameJokeRefreshStats,
 ) gameJokePlayerAttempt {
 	var res gameJokePlayerAttempt
 
 	// Account for the attempt in SQLite and daily budget BEFORE calling the API.
 	// If persistence fails, skip generation entirely. MarkGameJokeAttemptDay does not
-	// change forget_version, so /forgetme protection remains intact.
-	if markErr := storage.MarkGameJokeAttemptDay(r.db, r.chatID, player.UserID, env.dayKey, env.currentNow()); markErr != nil {
-		log.Printf("GameJokeRefresher: mark attempt day for user=%d error: %v", player.UserID, markErr)
-		stats.PlayersFailed++
-		return res
+	// change forget_version, so /forgetme protection remains intact. For retry passes,
+	// ClaimGameJokeRetryAttempt atomically re-checks eligibility and forget_version so
+	// a /forgetme during interRequestDelay prevents calling the API at all.
+	if isRetryPass {
+		claimed, markErr := storage.ClaimGameJokeRetryAttempt(r.db, r.chatID, player.UserID, env.dayKey, forgetVersion, env.currentNow())
+		if markErr != nil {
+			log.Printf("GameJokeRefresher: claim retry attempt for user=%d error: %v", player.UserID, markErr)
+			stats.PlayersFailed++
+			return res
+		}
+		if !claimed {
+			stats.PlayersSkipped++
+			return res
+		}
+	} else {
+		if markErr := storage.MarkGameJokeAttemptDay(r.db, r.chatID, player.UserID, env.dayKey, env.currentNow()); markErr != nil {
+			log.Printf("GameJokeRefresher: mark attempt day for user=%d error: %v", player.UserID, markErr)
+			stats.PlayersFailed++
+			return res
+		}
 	}
 	res.started = true
 
@@ -1117,8 +1321,16 @@ func (r *GameJokeRefresher) attemptPlayer(
 			log.Printf("GameJokeRefresher: stopping daily pass on quota/rate limit")
 			return res
 		}
+		if ctx.Err() != nil {
+			return res
+		}
 		stats.PlayersFailed++
 		res.generationFailed = true
+		if allowMarkRetry && geminiBlockedResponseError(err) == nil {
+			if rErr := storage.MarkGameJokeRetryEligible(r.db, r.chatID, player.UserID, env.dayKey, forgetVersion, env.currentNow()); rErr != nil {
+				log.Printf("GameJokeRefresher: mark retry eligible for user=%d error: %v", player.UserID, rErr)
+			}
+		}
 		log.Printf("GameJokeRefresher: personal batch failed for user=%d: %v", player.UserID, err)
 		return res
 	}
@@ -1129,11 +1341,18 @@ func (r *GameJokeRefresher) attemptPlayer(
 	)
 	if saveErr != nil {
 		stats.PlayersFailed++
+		res.generationFailed = true
+		if allowMarkRetry {
+			if rErr := storage.MarkGameJokeRetryEligible(r.db, r.chatID, player.UserID, env.dayKey, forgetVersion, env.currentNow()); rErr != nil {
+				log.Printf("GameJokeRefresher: mark retry eligible for user=%d error: %v", player.UserID, rErr)
+			}
+		}
 		log.Printf("GameJokeRefresher: save personal batch for user=%d error: %v", player.UserID, saveErr)
 		return res
 	}
 	if discarded {
 		stats.PlayersDiscarded++
+		res.discarded = true
 		log.Printf("GameJokeRefresher: discarded stale personal batch for user=%d after /forgetme", player.UserID)
 		return res
 	}
@@ -1141,6 +1360,14 @@ func (r *GameJokeRefresher) attemptPlayer(
 		stats.PlayersGenerated++
 		res.winningModel = winningModel
 		log.Printf("GameJokeRefresher: saved %d personal jokes for user=%d day=%s", saved, player.UserID, env.dayKey)
+	} else {
+		stats.PlayersFailed++
+		res.generationFailed = true
+		if allowMarkRetry {
+			if rErr := storage.MarkGameJokeRetryEligible(r.db, r.chatID, player.UserID, env.dayKey, forgetVersion, env.currentNow()); rErr != nil {
+				log.Printf("GameJokeRefresher: mark retry eligible for user=%d error: %v", player.UserID, rErr)
+			}
+		}
 	}
 	return res
 }
@@ -1282,6 +1509,6 @@ func (r *GameJokeRefresher) RefreshNewPlayer(ctx context.Context, now time.Time,
 		defer cancel()
 	}
 
-	r.attemptPlayer(passCtx, env, *target, forgetVersion, "", &stats)
+	r.attemptPlayer(passCtx, env, *target, forgetVersion, "", false, false, &stats)
 	return stats
 }

@@ -165,15 +165,28 @@ func getPersonas(userText string, now time.Time) (string, string) {
 				position = "AT THE END"
 			}
 			switch h {
-			case holiday.Christmas, holiday.OrthodoxChristmas:
-				sys.WriteString("HOLIDAY: It's Christmas Eve or Christmas Day. Add a short Christmas greeting " + position + " of your reply in the user's language. Keep the whole reply within the length rule. Use a Christmas emoji such as 🎄, 🎁 or 🔔. ")
-			case holiday.NewYear:
-				sys.WriteString("HOLIDAY: It's New Year season. Include a brief (one-sentence) New Year congratulation " + position + " of your reply (in the same language as the user). ")
+			case holiday.ChristmasEve:
+				sys.WriteString("HOLIDAY: It's Christmas Eve (24 December, before midnight in Yekaterinburg). Add a short upcoming Christmas greeting (in Russian: 'С наступающим Рождеством!'; do NOT say it has already arrived) " + position + " of your reply in the user's language. Keep the whole reply within the length rule. Use a Christmas emoji such as 🎄, 🎁 or 🔔. ")
+			case holiday.Christmas:
+				sys.WriteString("HOLIDAY: It's Christmas Day (25 December, Christmas has arrived). Add a short greeting for the arrived Christmas (in Russian: 'С наступившим Рождеством!') " + position + " of your reply in the user's language. Keep the whole reply within the length rule. Use a Christmas emoji such as 🎄, 🎁 or 🔔. ")
+			case holiday.OrthodoxChristmasEve:
+				sys.WriteString("HOLIDAY: It's Orthodox Christmas Eve (6 January, before midnight in Yekaterinburg). Add a short upcoming Orthodox Christmas greeting (in Russian: 'С наступающим Рождеством!'; do NOT say it has already arrived) " + position + " of your reply in the user's language. Keep the whole reply within the length rule. Use a Christmas emoji such as 🎄, 🎁 or 🔔. ")
+			case holiday.OrthodoxChristmas:
+				sys.WriteString("HOLIDAY: It's Orthodox Christmas Day (7 January, Orthodox Christmas has arrived). Add a short greeting for the arrived Orthodox Christmas (in Russian: 'С наступившим Рождеством!') " + position + " of your reply in the user's language. Keep the whole reply within the length rule. Use a Christmas emoji such as 🎄, 🎁 or 🔔. ")
+			case holiday.NewYearEve:
+				sys.WriteString("HOLIDAY: It's New Year's Eve (31 December, before midnight in Yekaterinburg). Include a brief (one-sentence) upcoming New Year greeting (in Russian: 'С наступающим Новым годом!'; do NOT say the New Year has already arrived) " + position + " of your reply (in the same language as the user). ")
 				sys.WriteString("Use 1-2 New Year emojis (🎄, 🎉, 🥂, 🎆, ✨) with the greeting, matching the message tone. ")
+			case holiday.NewYear:
+				sys.WriteString("HOLIDAY: It's New Year season (1-10 January, the New Year has arrived). Include a brief (one-sentence) greeting for the arrived New Year (in Russian: 'С наступившим Новым годом!') " + position + " of your reply (in the same language as the user). ")
+				sys.WriteString("Use 1-2 New Year emojis (🎄, 🎉, 🥂, 🎆, ✨) with the greeting, matching the message tone. ")
+			case holiday.OldNewYearEve:
+				sys.WriteString("HOLIDAY: It's Old New Year's Eve (13 January, before midnight in Yekaterinburg). Add a short, funny one-sentence upcoming Old New Year greeting (in Russian: 'С наступающим старым Новым годом!'; do NOT say it has already arrived) " + position + " of your reply in the user's language. Use an emoji such as 🎄, 🥂 or ✨. Keep the whole reply within the length rule. ")
 			case holiday.OldNewYear:
-				sys.WriteString("HOLIDAY: It's the Old New Year (the 'Old New Year' night of 13-14 January, an Eastern Slavic tradition). Add a short, funny one-sentence congratulation " + position + " of your reply in the user's language. Use an emoji such as 🎄, 🥂 or ✨. Keep the whole reply within the length rule. ")
+				sys.WriteString("HOLIDAY: It's Old New Year (14 January, an Eastern Slavic tradition; it has arrived). Add a short, funny one-sentence greeting for the arrived Old New Year (in Russian: 'С наступившим старым Новым годом!') " + position + " of your reply in the user's language. Use an emoji such as 🎄, 🥂 or ✨. Keep the whole reply within the length rule. ")
+			case holiday.ChineseNewYearEve:
+				sys.WriteString("HOLIDAY: It's Chinese New Year's Eve (before midnight in Yekaterinburg). Add a short upcoming Chinese New Year greeting (in Russian: 'С наступающим китайским Новым годом!'; do NOT say it has already arrived) " + position + " of your reply in the user's language. Use an emoji such as 🏮, 🧧 or 🐉. Keep the whole reply within the length rule. ")
 			case holiday.ChineseNewYear:
-				sys.WriteString("HOLIDAY: It's Chinese New Year. Add a short Chinese New Year greeting " + position + " of your reply in the user's language. Use an emoji such as 🏮, 🧧 or 🐉. Keep the whole reply within the length rule. ")
+				sys.WriteString("HOLIDAY: It's Chinese New Year (it has arrived). Add a short greeting for the arrived Chinese New Year (in Russian: 'С наступившим китайским Новым годом!') " + position + " of your reply in the user's language. Use an emoji such as 🏮, 🧧 or 🐉. Keep the whole reply within the length rule. ")
 			}
 		}
 	}

@@ -60,11 +60,11 @@ func formatMemberMention(member storage.Member) string {
 
 func holidaySelectionPrefix(h holiday.Holiday) string {
 	switch h {
-	case holiday.Christmas, holiday.OrthodoxChristmas:
+	case holiday.Christmas, holiday.ChristmasEve, holiday.OrthodoxChristmas, holiday.OrthodoxChristmasEve:
 		return "🎁 "
-	case holiday.NewYear, holiday.OldNewYear:
+	case holiday.NewYear, holiday.NewYearEve, holiday.OldNewYear, holiday.OldNewYearEve:
 		return "🎄 "
-	case holiday.ChineseNewYear:
+	case holiday.ChineseNewYear, holiday.ChineseNewYearEve:
 		return "🐉 "
 	default:
 		return ""

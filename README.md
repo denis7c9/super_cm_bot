@@ -86,6 +86,21 @@ duplicate spend after restarts):
   A set counts as one failure if all models time out or return unusable responses,
   including invalid JSON and batches with no valid jokes. A successful fallback resets
   the count. An explicit safety block ends the current set immediately.
+- If any sets failed with retryable errors during the day's main pass (timeouts, 5xx,
+  invalid JSON, empty responses, or save failures — including after a late startup, and
+  not when stopped by a daily 429), one persisted catch-up pass is scheduled 3 hours
+  later within the same Yekaterinburg day. It retries **only** those failed today
+  attempts of the shared and personal sets (never unattempted players, already-succeeded
+  even if consumed sets, safety blocks, 429 stops, `/forgetme`-invalidated players, or
+  yesterday's attempts). The schedule, start, and completion are persisted in SQLite
+  (`game_joke_retry_passes` + retry columns on `game_joke_state`, migration 13), and each
+  set's retry claim checks eligibility and `forget_version` atomically before calling the
+  API. Restarts before the due time do not shift it; if paused by a temporary 429 (or
+  interrupted before completing), it resumes that same catch-up pass only for the
+  remaining eligible failures (including across restarts), without repeating
+  already-claimed sets or moving on to unattempted players, while still honoring the 429
+  limits, 3-error stop, cancellation, and day boundary. New-player refills do not multiply
+  retries.
 - The first HTTP 429 pauses the pass. On a daily 429, background generation stays paused
   until the next Yekaterinburg day; on a temporary 429, it honors `RetryInfo` (or a 5-minute
   default cooldown) and resumes remaining unattempted players up to 2 times per day
@@ -119,7 +134,9 @@ duplicate spend after restarts):
 ## Holidays
 
 On holidays `/pen` and `/giga` results are multiplied by 1-5 (in 2 of 3 cases) and the
-`/pen` reply, `/giga`, `/unh` and AI greetings get a holiday flavour:
+`/pen` reply, `/giga`, `/unh` and AI greetings get a holiday flavour using the
+`Asia/Yekaterinburg` day boundary (eve uses «С наступающим…» before midnight, the holiday
+itself uses «С наступившим…» from midnight):
 
 | Holiday | Dates | `/pen` label |
 |---|---|---|

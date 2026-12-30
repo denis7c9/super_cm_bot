@@ -168,7 +168,344 @@ func CountGameJokePlayerAttemptsForDay(db *sql.DB, chatID int64, dayKey string) 
 	return count, err
 }
 
+// GameJokeState holds the full persisted per-set state for (chatID, userID).
+type GameJokeState struct {
+	LastAttemptDay     string
+	LastGeneratedDay   string
+	ForgetVersion      int64
+	RetryEligibleDay   string
+	RetryAttemptDay    string
+	RetryForgetVersion int64
+}
+
+// GetGameJokeFullState returns the full persisted state for (chatID, userID).
+func GetGameJokeFullState(db *sql.DB, chatID, userID int64) (GameJokeState, error) {
+	var st GameJokeState
+	st.RetryForgetVersion = -1
+	if db == nil {
+		return st, errors.New("db is nil")
+	}
+
+	err := db.QueryRow(
+		`SELECT last_attempt_day, last_generated_day, forget_version,
+			retry_eligible_day, retry_attempt_day, retry_forget_version
+		FROM game_joke_state WHERE chat_id = ? AND user_id = ?`,
+		chatID, userID,
+	).Scan(
+		&st.LastAttemptDay,
+		&st.LastGeneratedDay,
+		&st.ForgetVersion,
+		&st.RetryEligibleDay,
+		&st.RetryAttemptDay,
+		&st.RetryForgetVersion,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, nil
+	}
+	if err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
+// MarkGameJokeRetryEligible records that today's main-pass attempt for (chatID, userID)
+// failed with a retryable error (timeout, 5xx, invalid JSON, empty/save error).
+// For personal sets (userID != 0), it verifies forget_version has not changed since
+// expectedForgetVersion so a concurrent /forgetme is never bypassed.
+func MarkGameJokeRetryEligible(db *sql.DB, chatID, userID int64, dayKey string, expectedForgetVersion int64, now time.Time) error {
+	if db == nil {
+		return errors.New("db is nil")
+	}
+	if dayKey == "" {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if userID != 0 {
+		var currentVersion int64
+		err := tx.QueryRow(
+			"SELECT forget_version FROM game_joke_state WHERE chat_id = ? AND user_id = ?",
+			chatID, userID,
+		).Scan(&currentVersion)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if currentVersion != expectedForgetVersion {
+			return nil
+		}
+	}
+
+	nowStr := now.UTC().Format(SQLiteTimestampLayout)
+	if _, err := tx.Exec(
+		`INSERT INTO game_joke_state (
+			chat_id, user_id, last_attempt_day, last_generated_day,
+			forget_version, retry_eligible_day, retry_forget_version, updated_at
+		) VALUES (?, ?, ?, '', 0, ?, ?, ?)
+		ON CONFLICT (chat_id, user_id) DO UPDATE SET
+			retry_eligible_day = excluded.retry_eligible_day,
+			retry_forget_version = excluded.retry_forget_version,
+			updated_at = excluded.updated_at`,
+		chatID, userID, dayKey, dayKey, expectedForgetVersion, nowStr,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ClaimGameJokeRetryAttempt atomically records that the single catch-up retry
+// attempt for (chatID, userID) on dayKey has begun before calling the API, only
+// if the set is still eligible right now (attempted today, not generated today,
+// retry-eligible today, not yet retried today, and for personal sets forget_version
+// still matches both expectedForgetVersion and retry_forget_version).
+func ClaimGameJokeRetryAttempt(db *sql.DB, chatID, userID int64, dayKey string, expectedForgetVersion int64, now time.Time) (bool, error) {
+	if db == nil {
+		return false, errors.New("db is nil")
+	}
+	if dayKey == "" {
+		return false, nil
+	}
+	nowStr := now.UTC().Format(SQLiteTimestampLayout)
+	var (
+		res sql.Result
+		err error
+	)
+	if userID == 0 {
+		res, err = db.Exec(
+			`UPDATE game_joke_state
+			SET retry_attempt_day = ?, updated_at = ?
+			WHERE chat_id = ? AND user_id = 0
+				AND last_attempt_day = ?
+				AND last_generated_day <> ?
+				AND retry_eligible_day = ?
+				AND retry_attempt_day <> ?`,
+			dayKey, nowStr, chatID, dayKey, dayKey, dayKey, dayKey,
+		)
+	} else {
+		res, err = db.Exec(
+			`UPDATE game_joke_state
+			SET retry_attempt_day = ?, updated_at = ?
+			WHERE chat_id = ? AND user_id = ?
+				AND last_attempt_day = ?
+				AND last_generated_day <> ?
+				AND retry_eligible_day = ?
+				AND retry_attempt_day <> ?
+				AND forget_version = ?
+				AND retry_forget_version = ?`,
+			dayKey, nowStr, chatID, userID, dayKey, dayKey, dayKey, dayKey, expectedForgetVersion, expectedForgetVersion,
+		)
+	}
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
+}
+
+// HasRetryableGameJokeSetsForDay reports whether the shared set or any player set
+// in chatID has a retryable failure for dayKey that has not yet been retried and
+// was not invalidated by /forgetme.
+func HasRetryableGameJokeSetsForDay(db *sql.DB, chatID int64, dayKey string) (bool, error) {
+	if db == nil {
+		return false, errors.New("db is nil")
+	}
+	var exists int
+	err := db.QueryRow(
+		`SELECT EXISTS(
+			SELECT 1 FROM game_joke_state
+			WHERE chat_id = ? AND user_id >= 0
+				AND last_attempt_day = ?
+				AND last_generated_day <> ?
+				AND retry_eligible_day = ?
+				AND retry_attempt_day <> ?
+				AND (user_id = 0 OR forget_version = retry_forget_version)
+		)`,
+		chatID, dayKey, dayKey, dayKey, dayKey,
+	).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists != 0, nil
+}
+
 const gameJokeQuotaStateUserID int64 = -1
+
+// GameJokeRetryPassState holds the persisted single catch-up pass record
+// for (chatID, dayKey) from game_joke_retry_passes.
+type GameJokeRetryPassState struct {
+	RetryAt     time.Time
+	StartedAt   time.Time
+	CompletedAt time.Time
+}
+
+// GetGameJokeRetryPassState returns the persisted single catch-up pass record
+// for (chatID, dayKey) from game_joke_retry_passes.
+func GetGameJokeRetryPassState(db *sql.DB, chatID int64, dayKey string) (GameJokeRetryPassState, bool, error) {
+	var st GameJokeRetryPassState
+	if db == nil {
+		return st, false, errors.New("db is nil")
+	}
+	var rawRetryAt, rawStartedAt, rawCompletedAt string
+	err := db.QueryRow(
+		"SELECT retry_at, started_at, completed_at FROM game_joke_retry_passes WHERE chat_id = ? AND day_key = ?",
+		chatID, dayKey,
+	).Scan(&rawRetryAt, &rawStartedAt, &rawCompletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, false, nil
+	}
+	if err != nil {
+		return st, false, err
+	}
+	if strings.TrimSpace(rawRetryAt) != "" {
+		parsed, parseErr := time.Parse(SQLiteTimestampLayout, rawRetryAt)
+		if parseErr != nil {
+			return st, true, parseErr
+		}
+		st.RetryAt = parsed
+	}
+	if strings.TrimSpace(rawStartedAt) != "" {
+		parsed, parseErr := time.Parse(SQLiteTimestampLayout, rawStartedAt)
+		if parseErr != nil {
+			return st, true, parseErr
+		}
+		st.StartedAt = parsed
+	}
+	if strings.TrimSpace(rawCompletedAt) != "" {
+		parsed, parseErr := time.Parse(SQLiteTimestampLayout, rawCompletedAt)
+		if parseErr != nil {
+			return st, true, parseErr
+		}
+		st.CompletedAt = parsed
+	}
+	return st, true, nil
+}
+
+// ScheduleGameJokeRetryPass inserts the single catch-up pass schedule for (chatID, dayKey)
+// if it does not already exist. Existing schedules are never shifted forward.
+func ScheduleGameJokeRetryPass(db *sql.DB, chatID int64, dayKey string, retryAt time.Time) (effectiveRetryAt time.Time, scheduled bool, err error) {
+	if db == nil {
+		return time.Time{}, false, errors.New("db is nil")
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var rawRetryAt, rawStartedAt, rawCompletedAt string
+	err = tx.QueryRow(
+		"SELECT retry_at, started_at, completed_at FROM game_joke_retry_passes WHERE chat_id = ? AND day_key = ?",
+		chatID, dayKey,
+	).Scan(&rawRetryAt, &rawStartedAt, &rawCompletedAt)
+	if err == nil {
+		if strings.TrimSpace(rawStartedAt) != "" || strings.TrimSpace(rawCompletedAt) != "" {
+			return time.Time{}, false, nil
+		}
+		if strings.TrimSpace(rawRetryAt) != "" {
+			parsed, parseErr := time.Parse(SQLiteTimestampLayout, rawRetryAt)
+			if parseErr != nil {
+				return time.Time{}, false, parseErr
+			}
+			return parsed, false, nil
+		}
+		return time.Time{}, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, err
+	}
+
+	retryStr := retryAt.UTC().Format(SQLiteTimestampLayout)
+	if _, err := tx.Exec(
+		`INSERT INTO game_joke_retry_passes (chat_id, day_key, retry_at, started_at, completed_at)
+		VALUES (?, ?, ?, '', '')`,
+		chatID, dayKey, retryStr,
+	); err != nil {
+		return time.Time{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return time.Time{}, false, err
+	}
+	return retryAt, true, nil
+}
+
+// ClaimGameJokeRetryPass atomically records started_at for (chatID, dayKey) once
+// retry_at has been reached, before any API request is issued.
+func ClaimGameJokeRetryPass(db *sql.DB, chatID int64, dayKey string, now time.Time) (bool, error) {
+	if db == nil {
+		return false, errors.New("db is nil")
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var rawRetryAt, rawStartedAt, rawCompletedAt string
+	err = tx.QueryRow(
+		"SELECT retry_at, started_at, completed_at FROM game_joke_retry_passes WHERE chat_id = ? AND day_key = ?",
+		chatID, dayKey,
+	).Scan(&rawRetryAt, &rawStartedAt, &rawCompletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(rawStartedAt) != "" || strings.TrimSpace(rawCompletedAt) != "" || strings.TrimSpace(rawRetryAt) == "" {
+		return false, nil
+	}
+	retryAt, err := time.Parse(SQLiteTimestampLayout, rawRetryAt)
+	if err != nil {
+		return false, err
+	}
+	if now.Before(retryAt) {
+		return false, nil
+	}
+
+	nowStr := now.UTC().Format(SQLiteTimestampLayout)
+	res, err := tx.Exec(
+		`UPDATE game_joke_retry_passes
+		SET started_at = ?
+		WHERE chat_id = ? AND day_key = ? AND started_at = '' AND completed_at = ''`,
+		nowStr, chatID, dayKey,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if affected != 1 {
+		return false, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// CompleteGameJokeRetryPass marks a claimed catch-up pass for (chatID, dayKey)
+// as finished so later passes on the same day do not resume it.
+func CompleteGameJokeRetryPass(db *sql.DB, chatID int64, dayKey string, now time.Time) error {
+	if db == nil {
+		return errors.New("db is nil")
+	}
+	nowStr := now.UTC().Format(SQLiteTimestampLayout)
+	_, err := db.Exec(
+		`UPDATE game_joke_retry_passes
+		SET completed_at = ?
+		WHERE chat_id = ? AND day_key = ? AND started_at <> '' AND completed_at = ''`,
+		nowStr, chatID, dayKey,
+	)
+	return err
+}
 
 // GetGameJokeQuotaBlockedUntil returns the persisted timestamp until which
 // background game-joke generation for chatID is paused after a 429 response.
@@ -359,11 +696,15 @@ func SaveGameJokeBatch(
 
 	if saved > 0 && dayKey != "" {
 		if _, err := tx.Exec(
-			`INSERT INTO game_joke_state (chat_id, user_id, last_attempt_day, last_generated_day, forget_version, updated_at)
-			VALUES (?, ?, ?, ?, 0, ?)
+			`INSERT INTO game_joke_state (
+				chat_id, user_id, last_attempt_day, last_generated_day,
+				forget_version, retry_eligible_day, retry_forget_version, updated_at
+			) VALUES (?, ?, ?, ?, 0, '', -1, ?)
 			ON CONFLICT (chat_id, user_id) DO UPDATE SET
 				last_attempt_day = excluded.last_attempt_day,
 				last_generated_day = excluded.last_generated_day,
+				retry_eligible_day = '',
+				retry_forget_version = -1,
 				updated_at = excluded.updated_at`,
 			chatID, userID, dayKey, dayKey, nowStr,
 		); err != nil {
@@ -528,10 +869,14 @@ func deletePersonalGameJokesForUser(exec SQLExecutor, chatID, userID int64, now 
 
 	nowStr := now.UTC().Format(SQLiteTimestampLayout)
 	if _, err := exec.Exec(
-		`INSERT INTO game_joke_state (chat_id, user_id, last_attempt_day, last_generated_day, forget_version, updated_at)
-		VALUES (?, ?, '', '', 1, ?)
+		`INSERT INTO game_joke_state (
+			chat_id, user_id, last_attempt_day, last_generated_day,
+			forget_version, retry_eligible_day, retry_forget_version, updated_at
+		) VALUES (?, ?, '', '', 1, '', -1, ?)
 		ON CONFLICT (chat_id, user_id) DO UPDATE SET
 			forget_version = game_joke_state.forget_version + 1,
+			retry_eligible_day = '',
+			retry_forget_version = -1,
 			updated_at = excluded.updated_at`,
 		chatID, userID, nowStr,
 	); err != nil {

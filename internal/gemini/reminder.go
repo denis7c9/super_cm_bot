@@ -43,6 +43,9 @@ func reminderDeliverySystemPrompt(now time.Time) string {
 		if greeting := h.Greeting(); greeting != "" {
 			sys.WriteString(" Optional holiday mood: ")
 			sys.WriteString(greeting)
+			if h.IsEve() {
+				sys.WriteString(" (eve only — do NOT say the holiday has already arrived)")
+			}
 		}
 	}
 	return sys.String()
