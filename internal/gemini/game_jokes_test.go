@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -634,9 +635,9 @@ func TestGameJokeRefresher_StopsOnDailyQuotaAndHandlesErrorsAndNoKey(t *testing.
 		if err == nil || errors.Is(err, errGameJokesQuotaExhausted) {
 			t.Fatalf("expected non-quota 503 error, got %v", err)
 		}
-		// 1 attempt per model, max 2 models -> exactly 2 calls (not 3*4=12).
-		if calls.Load() != 2 {
-			t.Fatalf("503 calls = %d, want 2", calls.Load())
+		// 1 attempt per unique model across the full 4-model pool -> 4 calls (not 3*4=12).
+		if calls.Load() != 4 {
+			t.Fatalf("503 calls = %d, want 4", calls.Load())
 		}
 	})
 
@@ -1457,5 +1458,447 @@ func TestGameJokeRefresher_RunTemp429ResumeAndCaps(t *testing.T) {
 				t.Fatalf("expected day 2 resume to populate player 1 after reset, count=%d err=%v", c, err)
 			}
 		})
+	})
+}
+
+func gameJokeModelFromURL(path string) string {
+	// URL format: .../models/<model>:generateContent
+	_, after, ok := strings.Cut(path, "/models/")
+	if !ok {
+		return path
+	}
+	model, _, _ := strings.Cut(after, ":")
+	return model
+}
+
+func writeValidGameJokeHTTPResponse(w http.ResponseWriter, suffix string) *http.Response {
+	payload, _ := json.Marshal(map[string]any{
+		"candidates": []any{map[string]any{
+			"finishReason": "STOP",
+			"content":      map[string]any{"parts": []any{map[string]any{"text": sampleUnique22JokesJSON(suffix)}}},
+		}},
+	})
+	if w != nil {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+		return nil
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(bytes.NewReader(payload)),
+	}
+}
+
+func TestGameJokeRefresher_ConsecutiveFailedBatches(t *testing.T) {
+	const invalid = `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"not JSON"}]}}]}`
+	for _, tc := range []struct {
+		name                                 string
+		response                             string
+		timeouts                             bool
+		successAt                            int
+		wantCalls, wantGenerated, wantFailed int
+	}{
+		{name: "invalid_json", response: invalid, wantCalls: 12, wantFailed: 2},
+		{name: "three_timeouts_then_invalid_json", response: invalid, timeouts: true, wantCalls: 12, wantFailed: 2},
+		{name: "empty_after_validation", response: `{"candidates":[{"content":{"parts":[{"text":"{\"pen_zero\":[\"0 см\"]}"}]}}]}`, wantCalls: 12, wantFailed: 2},
+		{name: "truncated", response: `{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial"}]}}]}`, wantCalls: 12, wantFailed: 2},
+		{name: "blocked_stops_each_batch_immediately", response: `{"promptFeedback":{"blockReason":"SAFETY"}}`, wantCalls: 3, wantFailed: 2},
+		// Two exhausted batches, a success on the second model, then three exhausted batches.
+		{name: "fallback_success_resets_streak", response: invalid, successAt: 10, wantCalls: 22, wantGenerated: 1, wantFailed: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db := setupGeminiDB(t)
+				const chatID = int64(-7054)
+				for id := 1; id <= 6; id++ {
+					if _, err := db.Exec(`INSERT INTO pens (tg_pen_id, tg_chat_id, pen_name, pen_length, is_active) VALUES (?, ?, 'p', 10, TRUE)`, id, chatID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				calls := 0
+				client := &http.Client{Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if calls == tc.successAt {
+						return writeValidGameJokeHTTPResponse(nil, "личный"), nil
+					}
+					if tc.timeouts && gameJokeModelFromURL(r.URL.Path) != "gemini-3.5-flash-lite" {
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.response))}, nil
+				})}
+				agent := NewAgentWithConfig(Config{
+					DB: db, Client: client, APIKey: "test-key", Model: "gemini-4-hydrogen",
+					FallbackModels: []string{"gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"},
+					AttemptTimeout: 10 * time.Second,
+				})
+				refresher := NewGameJokeRefresher(GameJokeRefresherConfig{
+					DB: db, ChatID: chatID, Generator: agent, NoStartupDelay: true, NoInterDelay: true,
+				})
+				stats := refresher.RefreshMissingForDay(context.Background(), time.Now())
+				if calls != tc.wantCalls || stats.SharedGenerated || stats.PlayersGenerated != tc.wantGenerated || stats.PlayersFailed != tc.wantFailed {
+					t.Fatalf("calls=%d, want %d, stats=%+v, want %d players generated and %d failed", calls, tc.wantCalls, stats, tc.wantGenerated, tc.wantFailed)
+				}
+			})
+		})
+	}
+}
+
+func TestGameJokeRefresher_FullPoolFallbackAndPassPreference(t *testing.T) {
+	t.Run("three_timeouts_fourth_answers_after_35s_then_becomes_preferred_and_switches_on_failure", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			db := setupGeminiDB(t)
+			const chatID = int64(-7050)
+			for id := int64(1); id <= 3; id++ {
+				_, _ = db.Exec(`INSERT INTO pens (tg_pen_id, tg_chat_id, pen_name, pen_length, is_active) VALUES (?, ?, 'p', 10, TRUE)`, id, chatID)
+			}
+
+			var (
+				mu             sync.Mutex
+				callsByBatch   [][]string
+				currentBatch   []string
+				completedBatch int
+				chatFirstModel string
+			)
+			client := &http.Client{
+				Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					body, _ := io.ReadAll(r.Body)
+					model := gameJokeModelFromURL(r.URL.Path)
+
+					// Regular chat probe verifies agent.model / fallback order was NOT mutated.
+					if strings.Contains(string(body), "проверка-диалога") {
+						mu.Lock()
+						if chatFirstModel == "" {
+							chatFirstModel = model
+						}
+						mu.Unlock()
+						payload := `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Ок"}]}}]}`
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(payload)),
+						}, nil
+					}
+
+					mu.Lock()
+					currentBatch = append(currentBatch, model)
+					batchIdx := completedBatch
+					mu.Unlock()
+
+					switch batchIdx {
+					case 0:
+						// Shared batch: first 3 models hang past their 10s attempt timeout (30s total);
+						// 4th model responds in 8s (at t=38s, past the old 35s overall cutoff).
+						if model != "gemini-3.5-flash-lite" {
+							<-r.Context().Done()
+							return nil, r.Context().Err()
+						}
+						timer := time.NewTimer(8 * time.Second)
+						defer timer.Stop()
+						select {
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						case <-timer.C:
+						}
+						mu.Lock()
+						callsByBatch = append(callsByBatch, currentBatch)
+						currentBatch = nil
+						completedBatch++
+						mu.Unlock()
+						return writeValidGameJokeHTTPResponse(nil, "общий"), nil
+
+					case 1:
+						// Player 1: preferred model (gemini-3.5-flash-lite) succeeds on the first try.
+						mu.Lock()
+						callsByBatch = append(callsByBatch, currentBatch)
+						currentBatch = nil
+						completedBatch++
+						mu.Unlock()
+						return writeValidGameJokeHTTPResponse(nil, "первый"), nil
+
+					case 2:
+						// Player 2: preferred model and primary fail with 503; 3rd unique model succeeds.
+						if model == "gemini-3.5-flash-lite" || model == "gemini-4-hydrogen" {
+							return &http.Response{
+								StatusCode: http.StatusServiceUnavailable,
+								Body:       io.NopCloser(strings.NewReader(`{"error":{"code":503}}`)),
+							}, nil
+						}
+						mu.Lock()
+						callsByBatch = append(callsByBatch, currentBatch)
+						currentBatch = nil
+						completedBatch++
+						mu.Unlock()
+						return writeValidGameJokeHTTPResponse(nil, "второй"), nil
+
+					default:
+						// Player 3: must start directly with the new winner (gemini-3.8-flash).
+						mu.Lock()
+						callsByBatch = append(callsByBatch, currentBatch)
+						currentBatch = nil
+						completedBatch++
+						mu.Unlock()
+						return writeValidGameJokeHTTPResponse(nil, "третий"), nil
+					}
+				}),
+			}
+
+			origFallbacks := []string{
+				"gemini-3.8-flash",
+				"gemini-3.6-flash",
+				"gemini-3.8-flash", // duplicate must be ignored
+				"gemini-3.5-flash-lite",
+				"gemini-4-hydrogen", // duplicate of primary must be ignored
+			}
+			agent := NewAgentWithConfig(Config{
+				DB:             db,
+				Client:         client,
+				APIKeys:        []string{"k1", "k2", "k3"},
+				Model:          "gemini-4-hydrogen",
+				FallbackModels: origFallbacks,
+				AttemptTimeout: 10 * time.Second,
+			})
+			origAgentFallbacks := slices.Clone(agent.fallbackModels)
+			refresher := NewGameJokeRefresher(GameJokeRefresherConfig{
+				DB:             db,
+				ChatID:         chatID,
+				Generator:      agent,
+				NoStartupDelay: true,
+				NoInterDelay:   true,
+			})
+
+			start := time.Now()
+			stats := refresher.RefreshMissingForDay(context.Background(), start)
+			elapsed := time.Since(start)
+			if !stats.SharedGenerated || stats.PlayersGenerated != 3 || stats.PlayersFailed != 0 {
+				t.Fatalf("unexpected stats: %+v", stats)
+			}
+			if elapsed < 38*time.Second {
+				t.Fatalf("expected shared batch to finish after 38s (past 35s cutoff), got %s", elapsed)
+			}
+
+			wantCalls := [][]string{
+				{"gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"},
+				{"gemini-3.5-flash-lite"},
+				{"gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash"},
+				{"gemini-3.8-flash"},
+			}
+			mu.Lock()
+			gotCalls := callsByBatch
+			mu.Unlock()
+			if len(gotCalls) != len(wantCalls) {
+				t.Fatalf("batches = %v, want %v", gotCalls, wantCalls)
+			}
+			for i := range wantCalls {
+				if !slices.Equal(gotCalls[i], wantCalls[i]) {
+					t.Fatalf("batch %d models = %v, want %v", i, gotCalls[i], wantCalls[i])
+				}
+			}
+
+			// Verify regular chat model order and Agent config were never mutated.
+			if agent.model != "gemini-4-hydrogen" {
+				t.Fatalf("agent.model mutated to %q", agent.model)
+			}
+			if !slices.Equal(agent.fallbackModels, origAgentFallbacks) {
+				t.Fatalf("agent.fallbackModels mutated to %v, want %v", agent.fallbackModels, origAgentFallbacks)
+			}
+			if _, err := agent.callLLM(context.Background(), "sys", "проверка-диалога", "", false); err != nil {
+				t.Fatalf("regular chat callLLM error: %v", err)
+			}
+			if chatFirstModel != "gemini-4-hydrogen" {
+				t.Fatalf("regular chat first model = %q, want gemini-4-hydrogen", chatFirstModel)
+			}
+		})
+	})
+
+	t.Run("invalid_and_empty_validated_batches_do_not_set_preference", func(t *testing.T) {
+		db := setupGeminiDB(t)
+		now := time.Date(2026, time.December, 30, 10, 0, 0, 0, reminder.Location())
+		const chatID = int64(-7051)
+		_, _ = db.Exec(`INSERT INTO pens (tg_pen_id, tg_chat_id, pen_name, pen_length, is_active) VALUES (1, ?, 'denis', 10, TRUE)`, chatID)
+
+		var (
+			mu      sync.Mutex
+			calls   []string
+			okBatch int
+		)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			model := gameJokeModelFromURL(r.URL.Path)
+			mu.Lock()
+			calls = append(calls, model)
+			mu.Unlock()
+
+			switch model {
+			case "gemini-4-hydrogen":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"not json"}]}}]}`))
+			case "gemini-3.8-flash":
+				// Valid JSON structure, but every phrase is rejected by validation (digits).
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\"pen_add_small\":[\"+1 см\",\"+2 см\"],\"pen_zero\":[\"0 см\"]}"}]}}]}`))
+			default:
+				// Avoid digits in the suffix because game jokes reject digits, and keep
+				// shared/personal batches distinct for cross-set dedup.
+				suffix := "общий"
+				mu.Lock()
+				if okBatch > 0 {
+					suffix = "личный"
+				}
+				okBatch++
+				mu.Unlock()
+				writeValidGameJokeHTTPResponse(w, suffix)
+			}
+		}))
+		defer server.Close()
+
+		agent := NewAgentWithConfig(Config{
+			DB:             db,
+			Client:         server.Client(),
+			APIKey:         "test-key",
+			APIBaseURL:     server.URL,
+			Model:          "gemini-4-hydrogen",
+			FallbackModels: []string{"gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"},
+		})
+		refresher := NewGameJokeRefresher(GameJokeRefresherConfig{
+			DB:             db,
+			ChatID:         chatID,
+			Generator:      agent,
+			Now:            func() time.Time { return now },
+			NoStartupDelay: true,
+			NoInterDelay:   true,
+		})
+
+		stats := refresher.RefreshMissingForDay(context.Background(), now)
+		if !stats.SharedGenerated || stats.PlayersGenerated != 1 {
+			t.Fatalf("unexpected stats: %+v", stats)
+		}
+		want := []string{"gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.6-flash"}
+		if !slices.Equal(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("429_stops_immediately_without_trying_remaining_models", func(t *testing.T) {
+		db := setupGeminiDB(t)
+		now := time.Date(2026, time.December, 30, 10, 0, 0, 0, reminder.Location())
+		const chatID = int64(-7052)
+		_, _ = db.Exec(`INSERT INTO pens (tg_pen_id, tg_chat_id, pen_name, pen_length, is_active) VALUES (1, ?, 'denis', 10, TRUE)`, chatID)
+
+		var calls []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			model := gameJokeModelFromURL(r.URL.Path)
+			calls = append(calls, model)
+			if model == "gemini-4-hydrogen" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":{"code":503}}`))
+				return
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(geminiDailyQuotaResponse))
+		}))
+		defer server.Close()
+
+		agent := NewAgentWithConfig(Config{
+			DB:             db,
+			Client:         server.Client(),
+			APIKeys:        []string{"k1", "k2", "k3"},
+			APIBaseURL:     server.URL,
+			Model:          "gemini-4-hydrogen",
+			FallbackModels: []string{"gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"},
+		})
+		refresher := NewGameJokeRefresher(GameJokeRefresherConfig{
+			DB:             db,
+			ChatID:         chatID,
+			Generator:      agent,
+			Now:            func() time.Time { return now },
+			NoStartupDelay: true,
+			NoInterDelay:   true,
+		})
+
+		stats := refresher.RefreshMissingForDay(context.Background(), now)
+		if !stats.StoppedOnQuota {
+			t.Fatalf("expected StoppedOnQuota=true, got %+v", stats)
+		}
+		want := []string{"gemini-4-hydrogen", "gemini-3.8-flash"}
+		if !slices.Equal(calls, want) {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("total_failure_across_all_unique_models_stops_after_3_consecutive_sets", func(t *testing.T) {
+		db := setupGeminiDB(t)
+		now := time.Date(2026, time.December, 30, 10, 0, 0, 0, reminder.Location())
+		const chatID = int64(-7053)
+		for id := int64(1); id <= 4; id++ {
+			_, _ = db.Exec(`INSERT INTO pens (tg_pen_id, tg_chat_id, pen_name, pen_length, is_active) VALUES (?, ?, 'p', 10, TRUE)`, id, chatID)
+		}
+
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":503}}`))
+		}))
+		defer server.Close()
+
+		agent := NewAgentWithConfig(Config{
+			DB:             db,
+			Client:         server.Client(),
+			APIKeys:        []string{"k1", "k2", "k3"},
+			APIBaseURL:     server.URL,
+			Model:          "gemini-4-hydrogen",
+			FallbackModels: []string{"gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"},
+		})
+		refresher := NewGameJokeRefresher(GameJokeRefresherConfig{
+			DB:             db,
+			ChatID:         chatID,
+			Generator:      agent,
+			Now:            func() time.Time { return now },
+			NoStartupDelay: true,
+			NoInterDelay:   true,
+		})
+
+		stats := refresher.RefreshMissingForDay(context.Background(), now)
+		if stats.SharedGenerated || stats.PlayersGenerated != 0 || stats.PlayersFailed != 2 {
+			t.Fatalf("unexpected stats (want shared fail + 2 player fails = 3 consecutive sets): %+v", stats)
+		}
+		// 3 failed sets * 4 unique models * 1 attempt = 12 HTTP calls (no key multiplication, no duplicates).
+		if got := calls.Load(); got != 12 {
+			t.Fatalf("calls = %d, want 12", got)
+		}
+	})
+
+	t.Run("context_cancellation_stops_immediately_without_trying_other_models", func(t *testing.T) {
+		db := setupGeminiDB(t)
+		now := time.Date(2026, time.December, 30, 10, 0, 0, 0, reminder.Location())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls atomic.Int32
+		client := &http.Client{
+			Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				cancel()
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}),
+		}
+
+		agent := NewAgentWithConfig(Config{
+			DB:             db,
+			Client:         client,
+			APIKey:         "test-key",
+			Model:          "gemini-4-hydrogen",
+			FallbackModels: []string{"gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"},
+			AttemptTimeout: 10 * time.Second,
+		})
+
+		_, err := agent.GenerateGameJokes(ctx, GameJokePromptInput{IsPersonal: false, Now: now})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("calls = %d, want 1", got)
+		}
 	})
 }

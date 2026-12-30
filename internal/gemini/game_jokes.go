@@ -31,11 +31,8 @@ const (
 	gameJokeDefaultTempRateLimitPause = 5 * time.Minute
 	gameJokeMaxTempResumesPerDay      = 2
 	gameJokeDefaultMaxPlayers         = 20
-	gameJokeMaxModelsPerBatch         = 2
-	gameJokeMaxHTTPAttemptsPerBatch   = 2
 	gameJokeMaxConsecutiveErrors      = 3
 	gameJokeBatchAttemptTimeout       = 15 * time.Second
-	gameJokeBatchOverallTimeout       = 35 * time.Second
 	gameJokeFactsPerPlayer            = 3
 	gameJokeMinRunes                  = 6
 	gameJokeMaxRunes                  = 120
@@ -90,92 +87,133 @@ type GameJokeGenerator interface {
 	GenerateGameJokes(ctx context.Context, input GameJokePromptInput) (map[string][]string, error)
 }
 
+type preferredModelGameJokeGenerator interface {
+	generateGameJokesWithPreferred(ctx context.Context, input GameJokePromptInput, preferredModel string) (map[string][]string, string, error)
+}
+
 // Enabled reports whether the agent has at least one configured Gemini API key.
 func (a *Agent) Enabled() bool {
 	return a != nil && len(a.apiKeys) > 0
 }
 
 // GenerateGameJokes generates one batch of up to 22 short Russian game punchlines
-// in a single low-budget Gemini request without delaying live chat or retrying
-// aggressively on errors.
+// with at most one attempt per distinct configured model.
 func (a *Agent) GenerateGameJokes(ctx context.Context, input GameJokePromptInput) (map[string][]string, error) {
+	jokes, _, err := a.generateGameJokesWithPreferred(ctx, input, "")
+	return jokes, err
+}
+
+func uniqueGameJokeModels(primary string, fallbacks []string, preferred string) []string {
+	pool := make([]string, 0, 1+len(fallbacks))
+	seen := make(map[string]struct{}, 1+len(fallbacks))
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m == "" {
+			return
+		}
+		if _, dup := seen[m]; dup {
+			return
+		}
+		seen[m] = struct{}{}
+		pool = append(pool, m)
+	}
+	add(primary)
+	for _, fb := range fallbacks {
+		add(fb)
+	}
+	preferred = strings.TrimSpace(preferred)
+	if preferred == "" {
+		return pool
+	}
+	if _, ok := seen[preferred]; !ok {
+		return pool
+	}
+	ordered := make([]string, 0, len(pool))
+	ordered = append(ordered, preferred)
+	for _, m := range pool {
+		if m != preferred {
+			ordered = append(ordered, m)
+		}
+	}
+	return ordered
+}
+
+func (a *Agent) gameJokeAttemptTimeout() time.Duration {
+	timeout := gameJokeBatchAttemptTimeout
+	if a.attemptTimeout > 0 && a.attemptTimeout < timeout {
+		timeout = a.attemptTimeout
+	}
+	return timeout
+}
+
+func (a *Agent) generateGameJokesWithPreferred(
+	ctx context.Context, input GameJokePromptInput, preferredModel string,
+) (map[string][]string, string, error) {
 	if !a.Enabled() {
-		return nil, errGameJokesDisabled
+		return nil, "", errGameJokesDisabled
 	}
 
 	sysPrompt, userPrompt := buildGameJokePrompts(input)
-	raw, err := a.callLLMGameJokes(ctx, sysPrompt, userPrompt)
-	if err != nil {
-		return nil, err
-	}
-
-	jokes, err := parseAndValidateGameJokes(raw)
-	if err != nil {
-		return nil, err
-	}
-	return jokes, nil
-}
-
-func (a *Agent) callLLMGameJokes(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
-	if len(a.apiKeys) == 0 {
-		return "", errGameJokesDisabled
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, gameJokeBatchOverallTimeout)
-	defer cancel()
-
 	reqData := Request{
 		SystemInstruction: &Content{
-			Parts: []Part{{Text: systemPrompt}},
+			Parts: []Part{{Text: sysPrompt}},
 		},
 		Contents: []Content{
 			{Parts: []Part{{Text: userPrompt}}},
 		},
 	}
 
-	models := append([]string{a.model}, a.fallbackModels...)
-	if len(models) > gameJokeMaxModelsPerBatch {
-		models = models[:gameJokeMaxModelsPerBatch]
+	models := uniqueGameJokeModels(a.model, a.fallbackModels, preferredModel)
+	if len(models) == 0 {
+		return nil, "", errEmptyResponse
 	}
 
-	var (
-		lastErr      error
-		httpAttempts int
-		modelIdx     int
-	)
+	// Bound the batch only by per-attempt timeout (each unique model gets a full
+	// attempt window) and the caller context (cancellation / day boundary), without
+	// multiplying attempts across API keys.
+	var lastErr error
 	apiKey := a.apiKeys[0]
-	for httpAttempts < gameJokeMaxHTTPAttemptsPerBatch && modelIdx < len(models) {
+	for _, model := range models {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", ctxErr
+			return nil, "", ctxErr
 		}
-		model := models[modelIdx]
-		httpAttempts++
 
 		raw, err := a.executeGameJokeBatchRequest(ctx, model, apiKey, reqData)
-		if err == nil {
-			return raw, nil
-		}
-		lastErr = err
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", ctxErr
-		}
-		if geminiBlockedResponseError(err) != nil {
-			return "", err
-		}
-		if rateErr := geminiRateLimitError(err); rateErr != nil {
-			daily, retryAfter := rateErr.quota()
-			if daily {
-				log.Printf("GameJokeRefresher: daily quota exhausted for %s, stopping background pass", model)
-			} else {
-				log.Printf("GameJokeRefresher: temporary rate limit on %s (retry_after=%s), pausing background pass", model, retryAfter)
+		if err != nil {
+			lastErr = err
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", ctxErr
 			}
-			return "", &gameJokeQuotaError{Daily: daily, RetryAfter: retryAfter}
+			if geminiBlockedResponseError(err) != nil {
+				return nil, "", err
+			}
+			if rateErr := geminiRateLimitError(err); rateErr != nil {
+				daily, retryAfter := rateErr.quota()
+				if daily {
+					log.Printf("GameJokeRefresher: daily quota exhausted for %s, stopping background pass", model)
+				} else {
+					log.Printf("GameJokeRefresher: temporary rate limit on %s (retry_after=%s), pausing background pass", model, retryAfter)
+				}
+				return nil, "", &gameJokeQuotaError{Daily: daily, RetryAfter: retryAfter}
+			}
+			// Non-quota error (timeout, 5xx, 404, empty, truncated): move immediately to next unique model.
+			continue
 		}
-		// Non-quota error (timeout, 5xx, 404, empty, truncated): try at most one fallback model.
-		modelIdx++
+
+		jokes, parseErr := parseAndValidateGameJokes(raw)
+		if parseErr != nil {
+			lastErr = parseErr
+			// Invalid or empty validated batch is not a success; try remaining unique models.
+			continue
+		}
+		if len(jokes) == 0 {
+			lastErr = errEmptyGameJokesBatch
+			continue
+		}
+		return jokes, model, nil
 	}
 
-	return "", lastErr
+	return nil, "", lastErr
 }
 
 func (a *Agent) executeGameJokeBatchRequest(ctx context.Context, model, apiKey string, reqData Request) (string, error) {
@@ -184,11 +222,7 @@ func (a *Agent) executeGameJokeBatchRequest(ctx context.Context, model, apiKey s
 		return "", fmt.Errorf("marshal gemini game jokes request: %w", err)
 	}
 
-	timeout := gameJokeBatchAttemptTimeout
-	if a.attemptTimeout > 0 && a.attemptTimeout < timeout {
-		timeout = a.attemptTimeout
-	}
-	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	attemptCtx, cancel := context.WithTimeout(ctx, a.gameJokeAttemptTimeout())
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(attemptCtx, "POST", a.generateContentURL(model), bytes.NewReader(bContent))
@@ -565,14 +599,6 @@ func isValidGameJoke(text string) bool {
 	return true
 }
 
-func shouldRecordFailedAttemptDay(err error) bool {
-	return errors.Is(err, errEmptyGameJokesBatch) ||
-		errors.Is(err, errInvalidGameJokesJSON) ||
-		errors.Is(err, errEmptyResponse) ||
-		errors.Is(err, errBlockedResponse) ||
-		errors.Is(err, errTruncatedResponse)
-}
-
 // GameJokeRefresherConfig configures the daily Yekaterinburg game-joke replenisher.
 type GameJokeRefresherConfig struct {
 	DB                *sql.DB
@@ -853,6 +879,7 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 
 	madeRequest := false
 	consecutiveErrors := 0
+	preferredModel := ""
 
 	// 1. Shared chat-wide set (user_id = 0, no personal data).
 	if ctx.Err() != nil {
@@ -873,11 +900,11 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 			log.Printf("GameJokeRefresher: mark shared attempt day error: %v", markErr)
 		} else {
 			madeRequest = true
-			jokes, err := r.generator.GenerateGameJokes(passCtx, GameJokePromptInput{
+			jokes, winningModel, err := r.generateGameJokes(passCtx, GameJokePromptInput{
 				IsPersonal: false,
 				Now:        localNow,
 				Holiday:    currentHoliday,
-			})
+			}, preferredModel)
 			if dayRolledOver() {
 				stats.AbortedOnDayChange = true
 				return stats
@@ -889,9 +916,8 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 					log.Printf("GameJokeRefresher: stopping daily pass on quota/rate limit")
 					return stats
 				}
-				if !shouldRecordFailedAttemptDay(err) {
-					consecutiveErrors++
-				}
+				// Count the whole batch once, even if the last model returned unusable text.
+				consecutiveErrors++
 				log.Printf("GameJokeRefresher: shared batch generation failed: %v", err)
 			} else {
 				jokes = r.dropSeenPhrases(0, jokes, currentNow())
@@ -900,6 +926,9 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 					log.Printf("GameJokeRefresher: save shared batch error: %v", saveErr)
 				} else if saved > 0 {
 					stats.SharedGenerated = true
+					if winningModel != "" {
+						preferredModel = winningModel
+					}
 					log.Printf("GameJokeRefresher: saved %d shared jokes for day=%s", saved, dayKey)
 				}
 			}
@@ -929,7 +958,7 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 			return stats
 		}
 		if consecutiveErrors >= gameJokeMaxConsecutiveErrors {
-			log.Printf("GameJokeRefresher: stopping daily pass after %d consecutive upstream errors", consecutiveErrors)
+			log.Printf("GameJokeRefresher: stopping daily pass after %d consecutive generation failures", consecutiveErrors)
 			return stats
 		}
 
@@ -961,19 +990,21 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 			return stats
 		}
 
-		res := r.attemptPlayer(passCtx, env, player, forgetVersion, &stats)
+		res := r.attemptPlayer(passCtx, env, player, forgetVersion, preferredModel, &stats)
 		if res.started {
 			remainingBudget--
 			madeRequest = true
 		}
+		if res.winningModel != "" {
+			preferredModel = res.winningModel
+		}
 		if res.quotaStop || res.dayChanged {
 			return stats
 		}
-		switch {
-		case res.resetErrors:
-			consecutiveErrors = 0
-		case res.incErrors:
+		if res.generationFailed {
 			consecutiveErrors++
+		} else if res.started {
+			consecutiveErrors = 0
 		}
 	}
 
@@ -1015,21 +1046,31 @@ func (r *GameJokeRefresher) dayEnv(now time.Time) gameJokeDay {
 	}
 }
 
+func (r *GameJokeRefresher) generateGameJokes(
+	ctx context.Context, input GameJokePromptInput, preferredModel string,
+) (map[string][]string, string, error) {
+	if pgen, ok := r.generator.(preferredModelGameJokeGenerator); ok {
+		return pgen.generateGameJokesWithPreferred(ctx, input, preferredModel)
+	}
+	jokes, err := r.generator.GenerateGameJokes(ctx, input)
+	return jokes, "", err
+}
+
 // gameJokePlayerAttempt reports what one personal-set attempt did, so the caller
 // can keep its daily budget and consecutive-error accounting.
 type gameJokePlayerAttempt struct {
-	started     bool // the attempt was recorded in SQLite and spent budget
-	quotaStop   bool
-	dayChanged  bool
-	resetErrors bool
-	incErrors   bool
+	started          bool // the attempt was recorded in SQLite and spent budget
+	quotaStop        bool
+	dayChanged       bool
+	generationFailed bool
+	winningModel     string
 }
 
 // attemptPlayer runs one personal-set attempt. The caller holds passMu and has
 // already checked that the player is unattempted today and budget remains.
 func (r *GameJokeRefresher) attemptPlayer(
 	ctx context.Context, env gameJokeDay, player storage.GameJokePlayer,
-	forgetVersion int64, stats *GameJokeRefreshStats,
+	forgetVersion int64, preferredModel string, stats *GameJokeRefreshStats,
 ) gameJokePlayerAttempt {
 	var res gameJokePlayerAttempt
 
@@ -1053,7 +1094,7 @@ func (r *GameJokeRefresher) attemptPlayer(
 		factTexts = append(factTexts, f.Fact)
 	}
 
-	jokes, err := r.generator.GenerateGameJokes(ctx, GameJokePromptInput{
+	jokes, winningModel, err := r.generateGameJokes(ctx, GameJokePromptInput{
 		IsPersonal:  true,
 		DisplayName: player.DisplayName,
 		PenSize:     player.PenSize,
@@ -1062,7 +1103,7 @@ func (r *GameJokeRefresher) attemptPlayer(
 		Facts:       factTexts,
 		Now:         env.localNow,
 		Holiday:     env.holidayToday,
-	})
+	}, preferredModel)
 	if env.dayRolledOver() {
 		stats.AbortedOnDayChange = true
 		res.dayChanged = true
@@ -1077,16 +1118,11 @@ func (r *GameJokeRefresher) attemptPlayer(
 			return res
 		}
 		stats.PlayersFailed++
-		if shouldRecordFailedAttemptDay(err) {
-			res.resetErrors = true
-		} else {
-			res.incErrors = true
-		}
+		res.generationFailed = true
 		log.Printf("GameJokeRefresher: personal batch failed for user=%d: %v", player.UserID, err)
 		return res
 	}
 
-	res.resetErrors = true
 	jokes = r.dropSeenPhrases(player.UserID, jokes, env.currentNow())
 	saved, discarded, saveErr := storage.SaveGameJokeBatch(
 		r.db, r.chatID, player.UserID, env.dayKey, forgetVersion, jokes, env.currentNow(), env.expiresAt,
@@ -1103,6 +1139,7 @@ func (r *GameJokeRefresher) attemptPlayer(
 	}
 	if saved > 0 {
 		stats.PlayersGenerated++
+		res.winningModel = winningModel
 		log.Printf("GameJokeRefresher: saved %d personal jokes for user=%d day=%s", saved, player.UserID, env.dayKey)
 	}
 	return res
@@ -1245,6 +1282,6 @@ func (r *GameJokeRefresher) RefreshNewPlayer(ctx context.Context, now time.Time,
 		defer cancel()
 	}
 
-	r.attemptPlayer(passCtx, env, *target, forgetVersion, &stats)
+	r.attemptPlayer(passCtx, env, *target, forgetVersion, "", &stats)
 	return stats
 }
