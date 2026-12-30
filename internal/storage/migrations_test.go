@@ -42,8 +42,8 @@ func TestRunMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to count migrations: %v", err)
 	}
-	if count != 11 {
-		t.Fatalf("Expected 11 migrations to be applied, but count is %d", count)
+	if count != 12 {
+		t.Fatalf("Expected 12 migrations to be applied, but count is %d", count)
 	}
 
 	// Проверяем, что колонка is_active добавлена в таблицу pens
@@ -104,6 +104,16 @@ func TestRunMigrations(t *testing.T) {
 	}
 	if tableName != "reminders" {
 		t.Fatalf("Expected table name 'reminders', but got %s", tableName)
+	}
+
+	for _, wantTable := range []string{"game_jokes", "game_joke_state"} {
+		err = db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?;", wantTable).Scan(&tableName)
+		if err != nil {
+			t.Fatalf("Table %q does not exist: %v", wantTable, err)
+		}
+		if tableName != wantTable {
+			t.Fatalf("Expected table name %q, but got %s", wantTable, tableName)
+		}
 	}
 }
 

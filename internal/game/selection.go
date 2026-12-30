@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/denis1011101/super_cm_bot/internal/config"
@@ -16,10 +17,23 @@ import (
 // Service coordinates all game commands (/pen, /giga, /unh, /top*) and owns
 // the cooldown policy and mutex that serializes state-changing game operations.
 type Service struct {
-	db        *sql.DB
-	messenger *tg.Messenger
-	cooldown  time.Duration
-	mu        sync.Mutex
+	db               *sql.DB
+	messenger        *tg.Messenger
+	cooldown         time.Duration
+	onUserRegistered atomic.Pointer[func(chatID, userID int64)]
+	mu               sync.Mutex
+}
+
+// SetOnUserRegistered attaches a non-blocking callback invoked after a new
+// player is successfully registered in pens (from /pen, /giga, /unh, or a
+// regular chat message). It may be invoked while s.mu is held, so it must
+// never perform blocking I/O or call back into s.
+func (s *Service) SetOnUserRegistered(fn func(chatID, userID int64)) {
+	if fn == nil {
+		s.onUserRegistered.Store(nil)
+		return
+	}
+	s.onUserRegistered.Store(&fn)
 }
 
 // NewService creates a game Service. A non-positive cooldown falls back to the
@@ -38,7 +52,7 @@ func NewService(db *sql.DB, messenger *tg.Messenger, cooldown time.Duration) *Se
 type selectionCommand struct {
 	name       string
 	lastUpdate func(*sql.DB, int64) (time.Time, error)
-	choose     func(*sql.DB, int64) (message string, completed bool)
+	choose     func(*sql.DB, int64) (reply gameReply, completed bool)
 }
 
 func (s *Service) runManualSelection(c *selectionCommand, update models.Update, scheduler *SelectionScheduler) {
@@ -76,8 +90,12 @@ func (s *Service) runSelection(c *selectionCommand, message *models.Message, aut
 		return false, time.Time{}
 	}
 	reply, completed := c.choose(s.db, chatID)
-	if reply != "" && (completed || !automatic) {
-		s.messenger.SendMessage(chatID, reply, message.ID)
+	if reply.text != "" && (completed || !automatic) {
+		if reply.personal {
+			s.messenger.SendMessageWithRedactedMemory(chatID, reply.text, reply.memoryText, message.ID)
+		} else {
+			s.messenger.SendMessage(chatID, reply.text, message.ID)
+		}
 	}
 	return completed, time.Time{}
 }
@@ -120,6 +138,10 @@ func (s *Service) registerMember(update models.Update, sendWelcomeMessage bool) 
 
 	if sendWelcomeMessage {
 		s.messenger.SendMessage(chatID, "Велком ту зе клаб, бади 😎🤝😎", update.Message.ID)
+	}
+
+	if cb := s.onUserRegistered.Load(); cb != nil && *cb != nil {
+		(*cb)(chatID, userID)
 	}
 
 	fmt.Println("User registered in bot")

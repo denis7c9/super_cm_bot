@@ -592,6 +592,11 @@ func ForgetGeminiUser(db *sql.DB, chatID int64, user *models.User) (int64, error
 		return 0, err
 	}
 
+	if _, err := deletePersonalGameJokesForUser(tx, chatID, user.ID, time.Now()); err != nil {
+		_ = tx.Rollback()
+		return 0, err
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}

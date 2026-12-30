@@ -74,7 +74,7 @@ func main() {
 		log.Fatalf("BOT_TOKEN is not set in .env file")
 	}
 
-	bot, err := telegram.New(botToken, append(tg.PollingOptions(), telegram.WithSkipGetMe(), telegram.WithDebug())...)
+	bot, err := telegram.New(botToken, append(tg.PollingOptions(), telegram.WithSkipGetMe())...)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -151,6 +151,13 @@ func main() {
 	startAgentBus(geminiAgent, self.Username)
 	geminiAgent.SetAutoCommandHandler(selectionScheduler.TryAutomatic)
 	reminder.StartRoutine(db, messenger, geminiAgent.GenerateReminderPhrase)
+	jokeRefresher := gemini.NewGameJokeRefresher(gemini.GameJokeRefresherConfig{
+		DB:        db,
+		ChatID:    specificChatID,
+		Generator: geminiAgent,
+	})
+	gameSvc.SetOnUserRegistered(jokeRefresher.NotifyNewPlayer)
+	go jokeRefresher.Run(context.Background())
 
 	updateRouter := router.New(router.Config{
 		DB:               db,

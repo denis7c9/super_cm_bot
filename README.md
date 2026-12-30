@@ -70,6 +70,45 @@ A `/pen` spin can swap your entire length with a random active player in the sam
 At 5 cm, the odds are about 0.9% for a swap and 1% for a reset. Only your cooldown
 restarts. If nobody else is active, you get a regular spin instead.
 
+## Pre-generated game jokes
+
+When a Gemini API key is configured, a background job replenishes a SQLite cache of
+short Russian punchlines for `/pen`, `/giga`, and `/unh` (including scheduled/auto runs)
+once per day at 00:01 `Asia/Yekaterinburg` (with startup catch-up for missed days and no
+duplicate spend after restarts):
+
+- One batch request per set (up to 22 jokes across 9 outcome categories), run sequentially
+  with strict HTTP/quota limits (at most 2 HTTP attempts per batch; stops on the first 429)
+  so it does not delay chat replies. On a daily 429, background generation stays paused
+  until the next Yekaterinburg day; on a temporary 429, it honors `RetryInfo` (or a 5-minute
+  default cooldown) and resumes remaining unattempted players up to 2 times per day
+  (including after a restart inside the pause).
+- Daily cap is up to 20 active players per day (plus 1 shared set), enforced across
+  restarts. In larger chats, active players rotate fairly by oldest attempt date so no
+  player is permanently skipped.
+- Personal sets use only the player's name, current size, reliable `/giga`/`/unh` counts,
+  date/season/holiday, and 2–3 random facts saved strictly for that user ID in that chat;
+  the shared chat set uses no personal data.
+- On every game command, Go formats all numbers, signs, player mentions, sizes, swap
+  details, and holiday labels locally with zero LLM wait. Lookup priority is: personal
+  joke for the actual target player → shared chat joke → built-in hardcoded phrases.
+- Jokes are consumed once atomically and expire at the end of the current Yekaterinburg
+  day (`00:00` next day) so date/holiday references never leak into the next day.
+- Style examples in the prompt are treated strictly as tone references: copies (ignoring
+  case, `ё`/`е`, punctuation, emoji, and stretched letters), obvious category
+  contradictions (e.g., loss/consolation lines under gains or growth claims under losses),
+  and phrases duplicated between the chat's shared and personal sets on the same day are
+  dropped individually without discarding valid lines or spending extra regeneration calls.
+- When a new player registers in the target chat after today's pass (via `/pen`, `/giga`,
+  `/unh`, or a regular chat message), their personal set is queued in the background
+  without blocking the command handler or holding the game mutex, reusing the same daily
+  cap (20 players), one-attempt-per-day rule, 429 pauses, and `/forgetme` protection.
+- `/forgetme` deletes the user's cached personal jokes and invalidates any in-flight
+  generation started earlier. Personal jokes sent to chat are redacted from logs and
+  stored in short-term memory only as depersonalized game outcomes (keeping `message_id`
+  for reactions).
+- Without an API key or on upstream errors, the game seamlessly falls back to built-in phrases.
+
 ## Holidays
 
 On holidays `/pen` and `/giga` results are multiplied by 1-5 (in 2 of 3 cases) and the

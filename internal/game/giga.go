@@ -69,31 +69,36 @@ func normalizeGigaAddSize(addSize int) int {
 	return addSize
 }
 
-var gigaSelection = selectionCommand{name: "/giga", lastUpdate: storage.GetGigaLastUpdateTime, choose: chooseGiga}
+var gigaSelection = selectionCommand{name: "/giga", lastUpdate: storage.GetGigaLastUpdateTime, choose: chooseGigaReply}
 
 func (s *Service) ChooseGiga(update models.Update) {
 	s.runManualSelection(&gigaSelection, update, nil)
 }
 
 func chooseGiga(db *sql.DB, chatID int64) (string, bool) {
+	reply, completed := chooseGigaReply(db, chatID)
+	return reply.text, completed
+}
+
+func chooseGigaReply(db *sql.DB, chatID int64) (gameReply, bool) {
 	h := holiday.At(time.Now())
 
 	if SpinSkipAction() {
 		if err := storage.UpdateGigaLastUpdate(db, chatID); err != nil {
 			log.Printf("Error updating giga last update: %v", err)
-			return "", false
+			return gameReply{}, false
 		}
-		return skipGigaMessage(h), true
+		return gameReply{text: skipGigaMessage(h)}, true
 	}
 
 	members, err := storage.GetPenNames(db, chatID)
 	if err != nil {
 		log.Printf("Error getting pen names: %v", err)
-		return "", false
+		return gameReply{}, false
 	}
 
 	if len(members) <= 1 {
-		return "Недостаточно пенисов в чате 💅", false
+		return gameReply{text: "Недостаточно пенисов в чате 💅"}, false
 	}
 
 	randomMember := SelectRandomMember(members)
@@ -105,7 +110,7 @@ func chooseGiga(db *sql.DB, chatID int64) (string, bool) {
 		} else {
 			log.Printf("Error getting current pen size: %v", err)
 		}
-		return "", false
+		return gameReply{}, false
 	}
 	log.Printf("Current pen size for tg_pen_id %d in chat_id %d: %d", randomMember.ID, chatID, pen.Size)
 
@@ -164,8 +169,19 @@ func chooseGiga(db *sql.DB, chatID int64) (string, bool) {
 
 	if err := storage.UpdateGiga(db, newSize, randomMember.ID, chatID); err != nil {
 		log.Printf("Error updating giga in database: %v", err)
-		return "", false
+		return gameReply{}, false
 	}
 
-	return randomGigaMessage(randomMember.Name, addSize, newSize, h), true
+	if joke, personal, ok := popGameJoke(db, chatID, randomMember.ID, storage.GameJokeGiga, time.Now()); ok {
+		out := gameReply{
+			text:     formatGigaCachedReply(randomMember, joke, addSize, newSize, h),
+			personal: personal,
+		}
+		if personal {
+			out.memoryText = formatGigaDepersonalizedMemory(randomMember, addSize, newSize, h)
+		}
+		return out, true
+	}
+
+	return gameReply{text: randomGigaMessage(randomMember.Name, addSize, newSize, h)}, true
 }

@@ -35,17 +35,22 @@ func (s *Service) HandleSpin(update models.Update) {
 		s.registerMember(update, true)
 	}
 
-	responseText, err := s.spinPen(userID, chatID, holiday.At(time.Now()), SpinPenSize)
+	reply, err := s.spinPenReply(userID, chatID, holiday.At(time.Now()), SpinPenSize)
 	if err != nil {
 		log.Printf("Error spinning pen: %v", err)
 		return
 	}
-	if responseText == "" {
+	if reply.text == "" {
 		s.messenger.SendMessage(chatID, "Могу только по губам поводить. Приходи позже...", update.Message.ID)
 		return
 	}
-	log.Printf("Response text: %s", responseText)
-	s.messenger.SendMessage(chatID, responseText, update.Message.ID)
+	if reply.personal {
+		log.Printf("Response text: [redacted personal joke] chat=%d user=%d", chatID, userID)
+		s.messenger.SendMessageWithRedactedMemory(chatID, reply.text, reply.memoryText, update.Message.ID)
+		return
+	}
+	log.Printf("Response text: %s", reply.text)
+	s.messenger.SendMessage(chatID, reply.text, update.Message.ID)
 }
 
 // EnsureRegistered регистрирует участников, пишущих в чат.
@@ -74,16 +79,21 @@ func (s *Service) EnsureRegistered(update models.Update) {
 }
 
 func (s *Service) spinPen(userID, chatID int64, h holiday.Holiday, spin func(storage.Pen) SpinResult) (string, error) {
+	reply, err := s.spinPenReply(userID, chatID, h, spin)
+	return reply.text, err
+}
+
+func (s *Service) spinPenReply(userID, chatID int64, h holiday.Holiday, spin func(storage.Pen) SpinResult) (gameReply, error) {
 	// /giga и /unh тоже меняют размеры. Не даём им затереть результат обмена.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	pen, err := storage.GetUserPen(s.db, userID, chatID)
 	if err != nil {
-		return "", err
+		return gameReply{}, err
 	}
 	if s.checkIsSpinNotLegal(pen.LastUpdateTime) {
-		return "", nil
+		return gameReply{}, nil
 	}
 
 	result := spin(pen)
@@ -94,7 +104,7 @@ func (s *Service) spinPen(userID, chatID int64, h holiday.Holiday, spin func(sto
 		if err == sql.ErrNoRows {
 			result = SpinRegularPenSize()
 		} else if err != nil {
-			return "", err
+			return gameReply{}, err
 		}
 	}
 	if result.ResultType != "SWAP" {
@@ -103,11 +113,22 @@ func (s *Service) spinPen(userID, chatID int64, h holiday.Holiday, spin func(sto
 		}
 		newSize = pen.Size + result.Size
 		if err := storage.UpdateUserPen(s.db, userID, chatID, newSize); err != nil {
-			return "", err
+			return gameReply{}, err
 		}
 	}
 	log.Printf("Spin result for %d in chat %d: %+v", userID, chatID, result)
 	log.Printf("Updated pen size: %d", newSize)
+
+	if joke, personal, ok := popGameJoke(s.db, chatID, userID, penJokeCategory(result), time.Now()); ok {
+		out := gameReply{
+			text:     formatPenCachedReply(result, joke, partner, pen.Size, newSize, h),
+			personal: personal,
+		}
+		if personal {
+			out.memoryText = formatPenDepersonalizedMemory(result, partner, pen.Size, newSize, h)
+		}
+		return out, nil
+	}
 
 	sizeLabel := h.SizeLabel()
 
@@ -158,5 +179,5 @@ func (s *Service) spinPen(userID, chatID int64, h holiday.Holiday, spin func(sto
 		responseText = "🎁 " + responseText
 	}
 
-	return responseText, nil
+	return gameReply{text: responseText}, nil
 }

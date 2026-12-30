@@ -61,8 +61,20 @@ func (m *Messenger) SendMessageWithoutMemory(chatID int64, text string, replyToM
 	if m == nil || m.bot == nil {
 		return
 	}
-	if messageID, err := SendRaw(chatID, text, m.bot, replyToMessageID); err == nil && messageID > 0 {
+	if messageID, err := sendRawQuiet(chatID, text, m.bot, replyToMessageID); err == nil && messageID > 0 {
 		m.RecordOutgoingMemory(chatID, messageID, "")
+	}
+}
+
+// SendMessageWithRedactedMemory отправляет полный text в Telegram без логирования
+// текста сообщения и сохраняет в краткосрочную память Gemini только обезличенный
+// memoryText с привязкой к telegram_message_id (для реакций).
+func (m *Messenger) SendMessageWithRedactedMemory(chatID int64, text, memoryText string, replyToMessageID int) {
+	if m == nil || m.bot == nil {
+		return
+	}
+	if messageID, err := sendRawQuiet(chatID, text, m.bot, replyToMessageID); err == nil {
+		m.RecordOutgoingMemory(chatID, messageID, memoryText)
 	}
 }
 
@@ -78,5 +90,19 @@ func SendRaw(chatID int64, text string, bot *telegram.Bot, replyToMessageID int)
 		return 0, err
 	}
 	log.Printf("Message sent to chat ID %d: %s", chatID, text)
+	return sent.ID, nil
+}
+
+func sendRawQuiet(chatID int64, text string, bot *telegram.Bot, replyToMessageID int) (int, error) {
+	params := &telegram.SendMessageParams{ChatID: chatID, Text: text}
+	if replyToMessageID != 0 {
+		params.ReplyParameters = &models.ReplyParameters{MessageID: replyToMessageID}
+	}
+	sent, err := bot.SendMessage(context.Background(), params)
+	if err != nil {
+		log.Println("Error sending message:", err)
+		return 0, err
+	}
+	log.Printf("Message sent to chat ID %d (message_id=%d, text redacted)", chatID, sent.ID)
 	return sent.ID, nil
 }

@@ -172,6 +172,37 @@ var migrations = []Migration{
 				ON reminders(chat_id, sent_at, remind_at);
 			`,
 	},
+	{
+		ID:   12,
+		Name: "create_game_jokes_tables",
+		SQL: `
+			CREATE TABLE IF NOT EXISTS game_jokes (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				chat_id INTEGER NOT NULL,
+				user_id INTEGER NOT NULL DEFAULT 0,
+				category TEXT NOT NULL,
+				text TEXT NOT NULL,
+				created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				expires_at TIMESTAMP NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_game_jokes_lookup
+				ON game_jokes(chat_id, user_id, category, expires_at);
+			CREATE UNIQUE INDEX IF NOT EXISTS idx_game_jokes_unique
+				ON game_jokes(chat_id, user_id, category, text);
+
+			CREATE TABLE IF NOT EXISTS game_joke_state (
+				chat_id INTEGER NOT NULL,
+				user_id INTEGER NOT NULL DEFAULT 0,
+				last_attempt_day TEXT NOT NULL DEFAULT '',
+				last_generated_day TEXT NOT NULL DEFAULT '',
+				forget_version INTEGER NOT NULL DEFAULT 0,
+				blocked_until TEXT NOT NULL DEFAULT '',
+				temp_429_count INTEGER NOT NULL DEFAULT 0,
+				updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				PRIMARY KEY (chat_id, user_id)
+			);
+			`,
+	},
 }
 
 // RunMigrations выполняет миграции, которые еще не были применены
