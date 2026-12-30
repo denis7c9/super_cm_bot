@@ -25,6 +25,7 @@ func (a *Agent) GenerateReminderPhrase(ctx context.Context, r reminder.Reminder,
 		return "", err
 	}
 	reply = cleanLLMReply(reply)
+	reply = stripGeminiNoReplyTag(reply)
 	reply, _ = extractGeminiSaveFacts(reply)
 	reply, _ = extractGeminiAutoCommand(reply)
 	reply, _ = reminder.ExtractFromGemini(reply, now)

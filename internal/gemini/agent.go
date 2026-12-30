@@ -33,6 +33,7 @@ const (
 type Config struct {
 	DB                 *sql.DB
 	Bot                *telegram.Bot
+	SelfID             int64
 	BotUsername        string
 	Client             *http.Client
 	Now                func() time.Time
@@ -61,6 +62,7 @@ type pendingResponse struct {
 type Agent struct {
 	db               *sql.DB
 	bot              *telegram.Bot
+	selfID           int64
 	botUsername      string
 	client           *http.Client
 	now              func() time.Time
@@ -169,6 +171,7 @@ func NewAgentWithConfig(cfg Config) *Agent {
 	return &Agent{
 		db:               cfg.DB,
 		bot:              cfg.Bot,
+		selfID:           cfg.SelfID,
 		botUsername:      cfg.BotUsername,
 		client:           client,
 		now:              nowFn,
@@ -202,6 +205,19 @@ func (a *Agent) SetPendingReminders(store *reminder.PendingStore) {
 	a.mu.Lock()
 	a.pendingReminders = store
 	a.mu.Unlock()
+}
+
+func (a *Agent) botID() int64 {
+	if a == nil {
+		return 0
+	}
+	if a.selfID != 0 {
+		return a.selfID
+	}
+	if a.bot != nil {
+		return a.bot.ID()
+	}
+	return 0
 }
 
 func (a *Agent) getPendingReminders() *reminder.PendingStore {
@@ -243,8 +259,11 @@ func (a *Agent) TryRespond(update models.Update, targetChatID int64) bool {
 		}
 
 		combined := *m
-		if sameGeminiSender(pending.message.From, m.From) {
+		if shouldCombinePendingMessages(pending.message, *m) {
 			combined.Text = strings.TrimSpace(pending.message.Text) + "\n" + text
+			if combined.ReplyToMessage == nil && pending.message.ReplyToMessage != nil {
+				combined.ReplyToMessage = pending.message.ReplyToMessage
+			}
 		}
 		next := &pendingResponse{message: combined}
 		a.pendingResponses[targetChatID] = next
@@ -286,6 +305,35 @@ func sameGeminiSender(first, second *models.User) bool {
 		return first.ID == second.ID
 	}
 	return first.Username != "" && strings.EqualFold(first.Username, second.Username)
+}
+
+func shouldCombinePendingMessages(prev, curr models.Message) bool {
+	if !sameGeminiSender(prev.From, curr.From) {
+		return false
+	}
+	if curr.ReplyToMessage == nil {
+		// Keep combining plain follow-ups with either another plain message or
+		// the previous quoted reply so the original addressee is preserved.
+		return true
+	}
+	if prev.ReplyToMessage == nil {
+		// Never attribute an earlier independent message to a new explicit reply.
+		return false
+	}
+	return sameGeminiReplyTarget(prev.ReplyToMessage, curr.ReplyToMessage)
+}
+
+func sameGeminiReplyTarget(first, second *models.Message) bool {
+	if first == nil || second == nil {
+		return false
+	}
+	if first.ID == 0 || second.ID == 0 || first.ID != second.ID {
+		return false
+	}
+	if first.Chat.ID != 0 && second.Chat.ID != 0 && first.Chat.ID != second.Chat.ID {
+		return false
+	}
+	return sameGeminiSender(first.From, second.From)
 }
 
 func (a *Agent) schedulePendingResponse(chatID int64, pending *pendingResponse, delay time.Duration) {
@@ -377,9 +425,14 @@ func (a *Agent) respond(m models.Message, direct bool) error {
 		}
 	}
 
+	botID := a.botID()
+	indirectReply := !direct && m.ReplyToMessage != nil && !isGeminiSelfMessage(m.ReplyToMessage.From, botID)
+
 	systemPrompt, _ := getPersonas(userText, now)
 	if direct {
 		systemPrompt += reminder.SystemPrompt(now)
+	} else if indirectReply {
+		systemPrompt += indirectReplySystemRule()
 	}
 
 	memoryContext, err := storage.LoadGeminiMemoryContext(a.db, m.Chat.ID, a.memoryLimit, now.Add(-a.memoryWindow))
@@ -391,12 +444,9 @@ func (a *Agent) respond(m models.Message, direct bool) error {
 	if err != nil {
 		log.Printf("Agent.respond: load facts context error: %v", err)
 	}
-	botID := int64(0)
-	if a.bot != nil {
-		botID = a.bot.ID()
-	}
 	replyContext := buildGeminiReplyContext(m.ReplyToMessage, botID)
-	finalUserText := buildGeminiUserPrompt(userRole, userText, memoryContext, factsContext, replyContext)
+	addressingContext := buildGeminiAddressingContext(userRole, m.ReplyToMessage, botID, direct)
+	finalUserText := buildGeminiUserPromptWithAddressing(userRole, userText, memoryContext, factsContext, replyContext, addressingContext)
 
 	useSearch := a.search != nil && a.search.ShouldSearch(userText)
 	reply, err := a.callLLM(context.Background(), systemPrompt, finalUserText, userText, useSearch)
@@ -408,8 +458,20 @@ func (a *Agent) respond(m models.Message, direct bool) error {
 		return err
 	}
 	reply = cleanLLMReply(reply)
+	hasNoReplyToken := geminiNoReplyTagRe.MatchString(reply)
+	reply = stripGeminiNoReplyTag(reply)
 	reply, factsToSave := extractGeminiSaveFacts(reply)
 	reply, autoCommand := extractGeminiAutoCommand(reply)
+	if indirectReply && hasNoReplyToken {
+		// Suppress any hallucinated reminder tags as well so intentional silence
+		// never leaks text or triggers side effects.
+		cleanedWithoutReminder, _ := reminder.ExtractFromGemini(reply, now)
+		if strings.TrimSpace(cleanedWithoutReminder) == "" {
+			log.Printf("Agent.respond: intentional no-reply for indirect reply in chat=%d", m.Chat.ID)
+			return nil
+		}
+		reply = strings.TrimSpace(cleanedWithoutReminder)
+	}
 	var (
 		savedReminderID int64
 		draftSeq        uint64
