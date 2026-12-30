@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/denis7c9/super_cm_bot/internal/game"
 	"github.com/denis7c9/super_cm_bot/internal/gemini"
@@ -158,6 +160,48 @@ func (r *Router) HandleUpdate(_ context.Context, _ *telegram.Bot, event *models.
 	}
 }
 
+// containsBotMention reports whether text mentions @selfUsername as a standalone
+// handle (case-insensitively), ignoring longer usernames that share the prefix.
+func containsBotMention(text, selfUsername string) bool {
+	if text == "" || selfUsername == "" {
+		return false
+	}
+	target := "@" + strings.ToLower(selfUsername)
+	lower := strings.ToLower(text)
+	offset := 0
+	for {
+		idx := strings.Index(lower[offset:], target)
+		if idx == -1 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(target)
+		if start > 0 {
+			prev, _ := utf8.DecodeLastRuneInString(lower[:start])
+			if unicode.IsLetter(prev) || unicode.IsDigit(prev) || prev == '_' {
+				offset = end
+				continue
+			}
+		}
+		if end < len(lower) {
+			next, _ := utf8.DecodeRuneInString(lower[end:])
+			if unicode.IsLetter(next) || unicode.IsDigit(next) || next == '_' {
+				offset = end
+				continue
+			}
+		}
+		return true
+	}
+}
+
+func isDirectReplyToBot(msg *models.Message, selfID int64) bool {
+	return selfID != 0 &&
+		msg != nil &&
+		msg.ReplyToMessage != nil &&
+		msg.ReplyToMessage.From != nil &&
+		msg.ReplyToMessage.From.ID == selfID
+}
+
 // isForeignBotCommand reports whether text is a slash command explicitly
 // addressed to a different bot (e.g. "/start@other_bot").
 func isForeignBotCommand(text, selfUsername string) bool {
@@ -219,14 +263,10 @@ func (r *Router) handleGroupMessage(update models.Update) {
 		return
 	}
 
-	// Если нас тегают или отвечают на наше сообщение -> прямой запрос.
-	isMention := false
-	if update.Message.Text != "" && r.selfUsername != "" {
-		isMention = strings.Contains(strings.ToLower(update.Message.Text), "@"+strings.ToLower(r.selfUsername))
-	}
-	isReplyToBot := update.Message.ReplyToMessage != nil &&
-		update.Message.ReplyToMessage.From != nil &&
-		update.Message.ReplyToMessage.From.ID == r.selfID
+	// Если нас тегают в текущем сообщении или отвечают на наше сообщение -> прямой запрос.
+	// Упоминание @бота внутри цитаты или истории само по себе прямым обращением не является.
+	isMention := containsBotMention(update.Message.Text, r.selfUsername)
+	isReplyToBot := isDirectReplyToBot(update.Message, r.selfID)
 
 	direct := isMention || isReplyToBot
 	if r.gemini == nil {
