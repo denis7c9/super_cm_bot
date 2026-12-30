@@ -1520,6 +1520,7 @@ func TestGeminiAgentOverallDeadlineStopsPool(t *testing.T) {
 			APIKey:         "test-key",
 			Model:          "gemini-3.8-flash",
 			FallbackModels: []string{"gemini-4-hydrogen"},
+			AttemptTimeout: geminiRequestTimeout + time.Minute,
 		})
 		start := time.Now()
 		_, err := agent.callLLM(context.Background(), "system", "user", "user", false)

@@ -122,7 +122,7 @@ func SystemPrompt(now time.Time) string {
 	b.WriteString(AskTimeText)
 	b.WriteString(" 2) If an event date AND clock time are known (either from this message or combining with previous chat memory/reply), write a short confirmation in your style (do NOT calculate or state the remind time yourself) and append one tag after the visible reply: [REMIND: YYYY-MM-DD HH:MM | short event text] where YYYY-MM-DD HH:MM is the event time in Asia/Yekaterinburg (the bot automatically reminds 6 hours before the event).")
 	b.WriteString(" 3) Only if the user explicitly states the exact moment to send the reminder itself (e.g. 'напомни через 2 часа', 'напомни ровно в 14:00', or answers 'в 14:00' directly to 'во сколько напомнить?'), append [REMIND_AT: YYYY-MM-DD HH:MM | short event text] instead.")
-	b.WriteString(" Tags do not count toward the 50-character length limit.")
+	b.WriteString(" Tags do not count toward the applicable length limit.")
 	return b.String()
 }
 

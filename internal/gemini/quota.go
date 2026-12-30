@@ -18,8 +18,10 @@ type geminiKeyRoute struct {
 
 // Rotation belongs to one response, including its search and plain requests.
 type geminiKeyRotation struct {
-	preferred int
-	exhausted map[geminiKeyRoute]error
+	preferred              int
+	exhausted              map[geminiKeyRoute]error
+	truncationRetries      int
+	modelTruncationRetries map[string]int
 }
 
 func normalizeGeminiAPIKeys(keys []string, singleKey string) []string {
@@ -50,7 +52,8 @@ func (a *Agent) generateContentForModel(ctx context.Context, model string, reqDa
 			continue
 		}
 
-		for attempt := range a.maxAttempts {
+		nonTruncAttempt := 0
+		for {
 			reply, err := a.executeGenerateContentWithModel(ctx, model, a.apiKeys[keyIndex], reqData)
 			if err == nil {
 				return reply, nil
@@ -60,6 +63,31 @@ func (a *Agent) generateContentForModel(ctx context.Context, model string, reqDa
 			}
 			lastErr = err
 
+			if geminiBlockedResponseError(err) != nil {
+				keys.preferred = keyIndex
+				return "", err
+			}
+
+			if truncErr := geminiTruncatedResponseError(err); truncErr != nil {
+				if keys.modelTruncationRetries == nil {
+					keys.modelTruncationRetries = make(map[string]int)
+				}
+				if keys.modelTruncationRetries[model] < geminiMaxTruncationRetriesPerModel && keys.truncationRetries < geminiMaxTruncationRetriesTotal {
+					keys.modelTruncationRetries[model]++
+					keys.truncationRetries++
+					log.Printf(
+						"Agent.callLLM: %s response truncated (%s), regenerating (%d/%d)",
+						model,
+						truncErr.Reason,
+						keys.modelTruncationRetries[model],
+						geminiMaxTruncationRetriesPerModel,
+					)
+					continue
+				}
+				keys.preferred = keyIndex
+				return "", err
+			}
+
 			var delay time.Duration
 			if rateErr := geminiRateLimitError(err); rateErr != nil {
 				daily, retryAfter := rateErr.quota()
@@ -68,13 +96,13 @@ func (a *Agent) generateContentForModel(ctx context.Context, model string, reqDa
 					log.Printf("Agent.callLLM: daily quota exhausted for %s (key %d/%d)", model, keyIndex+1, len(a.apiKeys))
 					break
 				}
-				if attempt > 0 || a.maxAttempts == 1 {
+				if nonTruncAttempt > 0 || a.maxAttempts == 1 {
 					log.Printf("Agent.callLLM: rate limited on %s (key %d/%d), skipping key for this model", model, keyIndex+1, len(a.apiKeys))
 					break
 				}
 				delay = retryAfter
 				if delay == 0 {
-					delay = a.retryDelay(attempt)
+					delay = a.retryDelay(nonTruncAttempt)
 				}
 				if deadline, ok := ctx.Deadline(); ok && delay >= time.Until(deadline) {
 					log.Printf("Agent.callLLM: rate limited on %s (key %d/%d), retry delay %s exceeds remaining time", model, keyIndex+1, len(a.apiKeys), delay)
@@ -86,14 +114,18 @@ func (a *Agent) generateContentForModel(ctx context.Context, model string, reqDa
 					keys.preferred = keyIndex
 					return "", err
 				}
-				log.Printf("Agent.callLLM: %s attempt %d/%d failed: %v", model, attempt+1, a.maxAttempts, err)
-				if attempt+1 == a.maxAttempts {
+				log.Printf("Agent.callLLM: %s attempt %d/%d failed: %v", model, nonTruncAttempt+1, a.maxAttempts, err)
+				if nonTruncAttempt+1 >= a.maxAttempts {
 					keys.preferred = keyIndex
 					return "", err
 				}
-				delay = a.retryDelay(attempt)
+				delay = a.retryDelay(nonTruncAttempt)
 			}
 
+			nonTruncAttempt++
+			if nonTruncAttempt >= a.maxAttempts {
+				break
+			}
 			if err := sleepWithContext(ctx, delay); err != nil {
 				return "", err
 			}

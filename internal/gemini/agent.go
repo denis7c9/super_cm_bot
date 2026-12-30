@@ -49,6 +49,7 @@ type Config struct {
 	AutoCommandHandler AutoCommandHandler
 	PendingReminders   *reminder.PendingStore
 	ResponseDelay      func() time.Duration
+	AttemptTimeout     time.Duration
 	MaxAttempts        int
 	RetryDelay         func(attempt int) time.Duration
 }
@@ -75,6 +76,7 @@ type Agent struct {
 	autoCmdRoll      func() bool
 	pendingReminders *reminder.PendingStore
 	responseDelay    func() time.Duration
+	attemptTimeout   time.Duration
 	maxAttempts      int
 	retryDelay       func(attempt int) time.Duration
 
@@ -111,9 +113,13 @@ func NewAgent(db *sql.DB, bot *telegram.Bot, botUsername string) *Agent {
 }
 
 func NewAgentWithConfig(cfg Config) *Agent {
+	attemptTimeout := cfg.AttemptTimeout
+	if attemptTimeout <= 0 {
+		attemptTimeout = geminiAttemptTimeout
+	}
 	client := cfg.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: attemptTimeout}
 	}
 	nowFn := cfg.Now
 	if nowFn == nil {
@@ -178,6 +184,7 @@ func NewAgentWithConfig(cfg Config) *Agent {
 		autoCmdRoll:      defaultAutoCommandRoll,
 		pendingReminders: pendingReminders,
 		responseDelay:    responseDelay,
+		attemptTimeout:   attemptTimeout,
 		maxAttempts:      maxAttempts,
 		retryDelay:       retryDelay,
 		geminiLast:       make(map[int64]time.Time),
