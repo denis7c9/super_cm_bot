@@ -77,9 +77,16 @@ short Russian punchlines for `/pen`, `/giga`, and `/unh` (including scheduled/au
 once per day at 00:01 `Asia/Yekaterinburg` (with startup catch-up for missed days and no
 duplicate spend after restarts):
 
-- One batch request per set (up to 22 jokes across 9 outcome categories), run sequentially
-  with strict HTTP/quota limits (at most 2 HTTP attempts per batch; stops on the first 429)
-  so it does not delay chat replies. On a daily 429, background generation stays paused
+- Each set contains up to 22 jokes across 9 outcome categories. Background generation
+  processes sets sequentially. Each distinct configured model gets at most one HTTP
+  attempt per set, with its own timeout and no retries across API keys. After a set
+  is saved, the next set in the same pass starts with the successful model. Regular
+  chat keeps its own model order.
+- The pass stops after three consecutive generation failures, including the shared set.
+  A set counts as one failure if all models time out or return unusable responses,
+  including invalid JSON and batches with no valid jokes. A successful fallback resets
+  the count. An explicit safety block ends the current set immediately.
+- The first HTTP 429 pauses the pass. On a daily 429, background generation stays paused
   until the next Yekaterinburg day; on a temporary 429, it honors `RetryInfo` (or a 5-minute
   default cooldown) and resumes remaining unattempted players up to 2 times per day
   (including after a restart inside the pause).
