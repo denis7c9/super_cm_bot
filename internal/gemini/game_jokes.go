@@ -1153,7 +1153,7 @@ func (r *GameJokeRefresher) RefreshMissingForDay(ctx context.Context, now time.T
 
 	// Schedule at most one catch-up pass 3h later when today's main pass has retryable
 	// failures. Existing schedules are never shifted forward by restarts.
-	if !isRetryPass && ctx.Err() == nil && !dayRolledOver() && !(retryFound && (!retryState.StartedAt.IsZero() || !retryState.CompletedAt.IsZero())) {
+	if !isRetryPass && ctx.Err() == nil && !dayRolledOver() && (!retryFound || (retryState.StartedAt.IsZero() && retryState.CompletedAt.IsZero())) {
 		hasRetryable, failCheckErr := storage.HasRetryableGameJokeSetsForDay(r.db, r.chatID, dayKey)
 		if failCheckErr != nil {
 			log.Printf("GameJokeRefresher: check retryable sets error: %v", failCheckErr)
