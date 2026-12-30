@@ -341,9 +341,9 @@ func buildGameJokePrompts(input GameJokePromptInput) (systemPrompt, userPrompt s
 		usr.WriteString("Имя: ")
 		usr.WriteString(storage.NormalizeMemoryRole(strings.TrimPrefix(input.DisplayName, "@"), "игрок"))
 		usr.WriteString("\n")
-		usr.WriteString(fmt.Sprintf("Текущий размер: %d см\n", input.PenSize))
+		fmt.Fprintf(&usr, "Текущий размер: %d см\n", input.PenSize)
 		if input.GigaCount > 0 || input.UnhCount > 0 {
-			usr.WriteString(fmt.Sprintf("Достоверная статистика: гигачад %d раз, пидор дня %d раз\n", input.GigaCount, input.UnhCount))
+			fmt.Fprintf(&usr, "Достоверная статистика: гигачад %d раз, пидор дня %d раз\n", input.GigaCount, input.UnhCount)
 		}
 		if len(input.Facts) > 0 {
 			usr.WriteString("Факты только об этом игроке (уместны в ~30-40% шуток):\n")
