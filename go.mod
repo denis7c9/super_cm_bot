@@ -1,12 +1,12 @@
-module github.com/denis1011101/super_cm_bot
+module github.com/denis7c9/super_cm_bot
 
 go 1.27
 
 require (
-	github.com/go-telegram/bot v1.31.0
+	github.com/go-telegram/bot v1.32.0
 	github.com/joho/godotenv v1.5.1
-	github.com/mattn/go-sqlite3 v1.14.34
-	github.com/modelcontextprotocol/go-sdk v1.7.0
+	github.com/mattn/go-sqlite3 v1.14.55
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 )
 

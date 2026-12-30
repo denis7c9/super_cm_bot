@@ -14,13 +14,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/denis1011101/super_cm_bot/internal/game"
-	"github.com/denis1011101/super_cm_bot/internal/gemini"
-	"github.com/denis1011101/super_cm_bot/internal/reminder"
-	"github.com/denis1011101/super_cm_bot/internal/router"
-	"github.com/denis1011101/super_cm_bot/internal/storage"
-	"github.com/denis1011101/super_cm_bot/internal/testutil"
-	"github.com/denis1011101/super_cm_bot/internal/tg"
+	"github.com/denis7c9/super_cm_bot/internal/game"
+	"github.com/denis7c9/super_cm_bot/internal/gemini"
+	"github.com/denis7c9/super_cm_bot/internal/reminder"
+	"github.com/denis7c9/super_cm_bot/internal/router"
+	"github.com/denis7c9/super_cm_bot/internal/storage"
+	"github.com/denis7c9/super_cm_bot/internal/testutil"
+	"github.com/denis7c9/super_cm_bot/internal/tg"
 	"github.com/go-telegram/bot/models"
 )
 

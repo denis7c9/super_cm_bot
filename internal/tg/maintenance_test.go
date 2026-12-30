@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/storage"
-	"github.com/denis1011101/super_cm_bot/internal/testutil"
-	"github.com/denis1011101/super_cm_bot/internal/tg"
+	"github.com/denis7c9/super_cm_bot/internal/storage"
+	"github.com/denis7c9/super_cm_bot/internal/testutil"
+	"github.com/denis7c9/super_cm_bot/internal/tg"
 	_ "github.com/mattn/go-sqlite3"
 )
 

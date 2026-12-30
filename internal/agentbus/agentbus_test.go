@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/agentbus"
+	"github.com/denis7c9/super_cm_bot/internal/agentbus"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

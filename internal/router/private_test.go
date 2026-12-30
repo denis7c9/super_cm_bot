@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/router"
-	"github.com/denis1011101/super_cm_bot/internal/testutil"
-	"github.com/denis1011101/super_cm_bot/internal/tg"
+	"github.com/denis7c9/super_cm_bot/internal/router"
+	"github.com/denis7c9/super_cm_bot/internal/testutil"
+	"github.com/denis7c9/super_cm_bot/internal/tg"
 	"github.com/go-telegram/bot/models"
 )
 

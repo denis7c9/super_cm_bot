@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/game"
-	"github.com/denis1011101/super_cm_bot/internal/gemini"
-	"github.com/denis1011101/super_cm_bot/internal/reminder"
-	"github.com/denis1011101/super_cm_bot/internal/storage"
-	"github.com/denis1011101/super_cm_bot/internal/tg"
+	"github.com/denis7c9/super_cm_bot/internal/game"
+	"github.com/denis7c9/super_cm_bot/internal/gemini"
+	"github.com/denis7c9/super_cm_bot/internal/reminder"
+	"github.com/denis7c9/super_cm_bot/internal/storage"
+	"github.com/denis7c9/super_cm_bot/internal/tg"
 	telegram "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )

@@ -40,7 +40,7 @@ func AnnounceRelease(db *sql.DB, bot *telegram.Bot, botID, chatID int64, tag str
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	text := "эй писюны я обновился 🍌 вот ссылка на тег - https://github.com/denis1011101/super_cm_bot/releases/tag/" + url.PathEscape(tag)
+	text := "эй писюны я обновился 🍌 вот ссылка на тег - https://github.com/denis7c9/super_cm_bot/releases/tag/" + url.PathEscape(tag)
 	if _, err := bot.SendMessage(ctx, &telegram.SendMessageParams{ChatID: chatID, Text: text}); err != nil {
 		var requestErr *url.Error
 		if errors.As(err, &requestErr) {

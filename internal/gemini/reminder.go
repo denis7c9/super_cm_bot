@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/holiday"
-	"github.com/denis1011101/super_cm_bot/internal/reminder"
+	"github.com/denis7c9/super_cm_bot/internal/holiday"
+	"github.com/denis7c9/super_cm_bot/internal/reminder"
 )
 
 // GenerateReminderPhrase generates a short, lively bot-style remark for a due

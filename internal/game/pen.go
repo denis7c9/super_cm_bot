@@ -7,8 +7,8 @@ import (
 	"math/rand"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/holiday"
-	"github.com/denis1011101/super_cm_bot/internal/storage"
+	"github.com/denis7c9/super_cm_bot/internal/holiday"
+	"github.com/denis7c9/super_cm_bot/internal/storage"
 	"github.com/go-telegram/bot/models"
 )
 

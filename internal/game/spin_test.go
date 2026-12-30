@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/holiday"
-	"github.com/denis1011101/super_cm_bot/internal/storage"
+	"github.com/denis7c9/super_cm_bot/internal/holiday"
+	"github.com/denis7c9/super_cm_bot/internal/storage"
 )
 
 // TestSpinAddPenSize_AlwaysNonNegative — SpinAddPenSize (для /giga) никогда не возвращает отрицательный Size.

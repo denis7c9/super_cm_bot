@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/internal/storage"
+	"github.com/denis7c9/super_cm_bot/internal/storage"
 )
 
 func insertPen(t *testing.T, db *sql.DB, userID, chatID int64, lastUpdateAt interface{}) {

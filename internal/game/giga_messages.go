@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"strings"
 
-	"github.com/denis1011101/super_cm_bot/internal/holiday"
+	"github.com/denis7c9/super_cm_bot/internal/holiday"
 )
 
 func firstGigaSetHoliday(username string, diffSize int, newSize int) string {

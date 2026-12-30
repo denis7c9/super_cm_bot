@@ -1,15 +1,18 @@
-# Релиз = тег vX.Y.Z + GitHub Release с бинарником `bot` (linux/amd64) во вложении.
+# Релиз = тег vX.Y.Z + GitHub Release с бинарником `bot` (linux/amd64) и `bot.sha256` во вложении.
 # Бинарник собирает CI из исходников тега, а не лежит в репозитории рукописным.
 #
-# Два входа:
-#   - git tag vX.Y.Z && git push origin vX.Y.Z — тег должен лежать на main;
+# Входы (как в getcourt):
+#   - merge/push в master: после зелёного Go CI workflow_run сам выпускает релиз;
+#   - git tag vX.Y.Z && git push origin vX.Y.Z — тег должен лежать на master;
 #   - Actions → Release → Run workflow — версия считается от последнего тега
-#     (minor / patch / major), релиз режется с текущего main.
-#
-# Описание релиза — заголовки коммитов с прошлого тега, без пересказов.
+#     (minor / patch / major), релиз режется с текущего master.
 name: Release
 
 on:
+  workflow_run:
+    workflows: ["Go CI"]
+    types: [completed]
+    branches: [master]
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
@@ -29,6 +32,10 @@ permissions:
 
 jobs:
   release:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event != 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success')
     # Фиксируем 24.04 под ОС прод-сервера (Ubuntu 24.04 LTS), чтобы обновление
     # ubuntu-latest не подняло требуемую версию GLIBC для CGO-сборки.
     runs-on: ubuntu-24.04
@@ -37,31 +44,40 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'push' && github.ref || 'main' }}
+          ref: ${{ github.event_name == 'push' && github.ref || (github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || 'master') }}
           fetch-depth: 0
           fetch-tags: true
 
-      # По push тег уже есть, по dispatch версию считаем ниже.
+      # По push тег уже есть. По workflow_run на master пропускаем коммит, если
+      # он уже помечен тегом v*. По dispatch версию считаем ниже.
       - name: Resolve tag
         id: release
         run: |
+          SKIP="false"
+          TAG=""
           if [[ "${{ github.event_name }}" == "push" ]]; then
             TAG="${GITHUB_REF_NAME}"
-            if ! git merge-base --is-ancestor "$TAG" origin/main; then
-              echo "::error::$TAG is not on main — releases are cut from main only."
+            if ! git merge-base --is-ancestor "$TAG" origin/master; then
+              echo "::error::$TAG is not on master — releases are cut from master only."
               exit 1
             fi
-          else
-            TAG=""
+          elif [[ "${{ github.event_name }}" == "workflow_run" ]]; then
+            EXISTING=$(git tag --points-at HEAD 'v*' | head -n 1 || true)
+            if [[ -n "$EXISTING" ]]; then
+              echo "HEAD already tagged as $EXISTING — skipping auto-release."
+              SKIP="true"
+            fi
           fi
+          echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       # Релиз с красного или ещё идущего коммита нельзя: деплой берёт его бинарник.
       # Берём самый свежий прогон Go CI на этом SHA без фильтра по status, чтобы
       # повторный незавершённый прогон не скрылся за старым зелёным.
       - name: Require green CI
+        if: steps.release.outputs.skip != 'true' && github.event_name != 'workflow_run'
         run: |
           SHA=$(git rev-parse HEAD)
           read -r STATUS CONCLUSION <<< "$(gh api "repos/${{ github.repository }}/actions/workflows/go-ci.yml/runs?head_sha=$SHA&per_page=1" \
@@ -77,6 +93,7 @@ jobs:
           fi
 
       - name: Compute version
+        if: steps.release.outputs.skip != 'true'
         id: version
         env:
           TAG: ${{ steps.release.outputs.tag }}
@@ -87,8 +104,12 @@ jobs:
           elif [[ -z "$LAST" ]]; then
             NEXT="v1.0.0"
           else
+            BUMP="${{ inputs.bump }}"
+            if [[ -z "$BUMP" ]]; then
+              BUMP="patch"
+            fi
             IFS=. read -r MAJOR MINOR PATCH <<< "${LAST#v}"
-            case "${{ inputs.bump }}" in
+            case "$BUMP" in
               major) NEXT="v$((MAJOR + 1)).0.0" ;;
               minor) NEXT="v$MAJOR.$((MINOR + 1)).0" ;;
               patch) NEXT="v$MAJOR.$MINOR.$((PATCH + 1))" ;;
@@ -99,7 +120,8 @@ jobs:
           echo "Releasing $NEXT (previous: ${LAST:-none})"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        if: steps.release.outputs.skip != 'true'
+        uses: actions/setup-go@v7
         with:
           go-version: 1.27.4
           check-latest: true
@@ -109,45 +131,33 @@ jobs:
       # go-sqlite3 требует CGO, build.sh это проверяет. upx на раннере нет,
       # build.sh молча пропускает сжатие.
       - name: Build binary
+        if: steps.release.outputs.skip != 'true'
         env:
           RELEASE_TAG: ${{ steps.version.outputs.next }}
         run: |
           ./scripts/build.sh
           sha256sum bot | tee bot.sha256
 
+      # Тело релиза генерируется GitHub (с учётом .github/release.yml).
       - name: Create release
+        if: steps.release.outputs.skip != 'true'
         env:
           NEXT: ${{ steps.version.outputs.next }}
           LAST: ${{ steps.version.outputs.last }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
           SHA=$(git rev-parse HEAD)
-
-          # Заголовки коммитов без мерж-коммитов. Для первого релиза берём
-          # последние 30, а не всю историю.
+          ARGS=(-f tag_name="$NEXT" -f target_commitish="$SHA")
           if [[ -n "$LAST" ]]; then
-            SUBJECTS=$(git log --no-merges --pretty='- %s' "$LAST..$SHA")
-          else
-            SUBJECTS=$(git log --no-merges --pretty='- %s' -n 30 "$SHA")
+            ARGS+=(-f previous_tag_name="$LAST")
           fi
-          if [[ -z "$SUBJECTS" ]]; then
-            SUBJECTS="- No changes"
-          fi
+          NOTES=$(gh api "repos/${{ github.repository }}/releases/generate-notes" "${ARGS[@]}" --jq .body)
+          printf '%s\n' "$NOTES" > body.md
 
-          {
-            echo "## Changes"
-            echo
-            printf '%s\n' "$SUBJECTS"
-            if [[ -n "$LAST" ]]; then
-              echo
-              echo "Full diff: https://github.com/${{ github.repository }}/compare/$LAST...$NEXT"
-            fi
-          } > body.md
-
-          ARGS=(--title "$NEXT" --notes-file body.md)
+          RELEASE_ARGS=(--title "$NEXT" --notes-file body.md)
           if [[ -z "$TAG" ]]; then
-            # По dispatch тега ещё нет: gh создаст его на этом коммите.
-            ARGS+=(--target "$SHA")
+            # По dispatch и workflow_run тега ещё нет: gh создаст его на этом коммите.
+            RELEASE_ARGS+=(--target "$SHA")
           fi
-          gh release create "$NEXT" bot bot.sha256 "${ARGS[@]}"
+          gh release create "$NEXT" bot bot.sha256 "${RELEASE_ARGS[@]}"
           echo "https://github.com/${{ github.repository }}/releases/tag/$NEXT" >> "$GITHUB_STEP_SUMMARY"

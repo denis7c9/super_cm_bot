@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/denis1011101/super_cm_bot/internal/storage"
+	"github.com/denis7c9/super_cm_bot/internal/storage"
 )
 
 // gameJokeStyleExamples are the sample phrases shown to the model as a tone
