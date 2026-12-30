@@ -3,25 +3,25 @@ package tests
 import (
     "testing"
     _ "unsafe"
-    _ "github.com/denis1011101/super_cm_bot/app/handlers"
+    _ "github.com/denis7c9/super_cm_bot/app/handlers"
 )
 
-//go:linkname handlersAveragePenMass github.com/denis1011101/super_cm_bot/app/handlers.averagePenMass
+//go:linkname handlersAveragePenMass github.com/denis7c9/super_cm_bot/app/handlers.averagePenMass
 func handlersAveragePenMass() (int, error)
 
-//go:linkname handlersKineticEnergy github.com/denis1011101/super_cm_bot/app/handlers.kineticEnergy
+//go:linkname handlersKineticEnergy github.com/denis7c9/super_cm_bot/app/handlers.kineticEnergy
 func handlersKineticEnergy(velocity int) (int, error)
 
-//go:linkname handlersPotentialEnergy github.com/denis1011101/super_cm_bot/app/handlers.potentialEnergy
+//go:linkname handlersPotentialEnergy github.com/denis7c9/super_cm_bot/app/handlers.potentialEnergy
 func handlersPotentialEnergy(height int) (int, error)
 
-//go:linkname handlersAverageVoltage github.com/denis1011101/super_cm_bot/app/handlers.averageVoltage
+//go:linkname handlersAverageVoltage github.com/denis7c9/super_cm_bot/app/handlers.averageVoltage
 func handlersAverageVoltage() (int, error)
 
-//go:linkname handlersOhmLaw github.com/denis1011101/super_cm_bot/app/handlers.ohmLaw
+//go:linkname handlersOhmLaw github.com/denis7c9/super_cm_bot/app/handlers.ohmLaw
 func handlersOhmLaw(resistance int) (int, error)
 
-//go:linkname handlersNormalizeGigaAddSize github.com/denis1011101/super_cm_bot/app/handlers.normalizeGigaAddSize
+//go:linkname handlersNormalizeGigaAddSize github.com/denis7c9/super_cm_bot/app/handlers.normalizeGigaAddSize
 func handlersNormalizeGigaAddSize(addSize int) int
 
 func TestAveragePenMass(t *testing.T) {

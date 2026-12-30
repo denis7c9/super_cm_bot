@@ -8,15 +8,15 @@ import (
 	"time"
 	_ "unsafe"
 
-	"github.com/denis1011101/super_cm_bot/app"
-	_ "github.com/denis1011101/super_cm_bot/app/handlers"
+	"github.com/denis7c9/super_cm_bot/app"
+	_ "github.com/denis7c9/super_cm_bot/app/handlers"
 	"github.com/go-telegram/bot/models"
 )
 
-//go:linkname buildMyFactsMessage github.com/denis1011101/super_cm_bot/app/handlers.buildMyFactsMessage
+//go:linkname buildMyFactsMessage github.com/denis7c9/super_cm_bot/app/handlers.buildMyFactsMessage
 func buildMyFactsMessage(db *sql.DB, chatID int64, user *models.User) (string, error)
 
-//go:linkname deleteMyFacts github.com/denis1011101/super_cm_bot/app/handlers.deleteMyFacts
+//go:linkname deleteMyFacts github.com/denis7c9/super_cm_bot/app/handlers.deleteMyFacts
 func deleteMyFacts(db *sql.DB, chatID int64, user *models.User) (int64, error)
 
 func TestLoadGeminiUserFactsForUser(t *testing.T) {

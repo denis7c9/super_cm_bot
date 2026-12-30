@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/app"
-	"github.com/denis1011101/super_cm_bot/app/config"
+	"github.com/denis7c9/super_cm_bot/app"
+	"github.com/denis7c9/super_cm_bot/app/config"
 	telegram "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )

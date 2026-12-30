@@ -5,11 +5,11 @@ import (
 	"time"
 	_ "unsafe"
 
-	"github.com/denis1011101/super_cm_bot/app"
-	_ "github.com/denis1011101/super_cm_bot/app/handlers"
+	"github.com/denis7c9/super_cm_bot/app"
+	_ "github.com/denis7c9/super_cm_bot/app/handlers"
 )
 
-//go:linkname handlersNormalizeUnhandsomeDiffSize github.com/denis1011101/super_cm_bot/app/handlers.normalizeUnhandsomeDiffSize
+//go:linkname handlersNormalizeUnhandsomeDiffSize github.com/denis7c9/super_cm_bot/app/handlers.normalizeUnhandsomeDiffSize
 func handlersNormalizeUnhandsomeDiffSize(diffSize int) int
 
 func TestNormalizeUnhandsomeDiffSize_ClampsToAtMostMinusOne(t *testing.T) {

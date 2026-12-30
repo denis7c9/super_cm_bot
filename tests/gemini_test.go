@@ -17,50 +17,50 @@ import (
 	"time"
 	_ "unsafe"
 
-	"github.com/denis1011101/super_cm_bot/app"
-	"github.com/denis1011101/super_cm_bot/app/agentbus"
-	"github.com/denis1011101/super_cm_bot/tests/testutils"
+	"github.com/denis7c9/super_cm_bot/app"
+	"github.com/denis7c9/super_cm_bot/app/agentbus"
+	"github.com/denis7c9/super_cm_bot/tests/testutils"
 	"github.com/go-telegram/bot/models"
 	_ "github.com/mattn/go-sqlite3"
 )
 
-//go:linkname parseTextFromGenericResponse github.com/denis1011101/super_cm_bot/app.parseTextFromGenericResponse
+//go:linkname parseTextFromGenericResponse github.com/denis7c9/super_cm_bot/app.parseTextFromGenericResponse
 func parseTextFromGenericResponse(b []byte) string
 
-//go:linkname getPersonas github.com/denis1011101/super_cm_bot/app.getPersonas
+//go:linkname getPersonas github.com/denis7c9/super_cm_bot/app.getPersonas
 func getPersonas(userText string) (string, string)
 
-//go:linkname memorySpeakerName github.com/denis1011101/super_cm_bot/app.memorySpeakerName
+//go:linkname memorySpeakerName github.com/denis7c9/super_cm_bot/app.memorySpeakerName
 func memorySpeakerName(user *models.User) string
 
-//go:linkname extractGeminiSaveFacts github.com/denis1011101/super_cm_bot/app.extractGeminiSaveFacts
+//go:linkname extractGeminiSaveFacts github.com/denis7c9/super_cm_bot/app.extractGeminiSaveFacts
 func extractGeminiSaveFacts(raw string) (string, []app.GeminiUserFact)
 
-//go:linkname extractGeminiAutoCommand github.com/denis1011101/super_cm_bot/app.extractGeminiAutoCommand
+//go:linkname extractGeminiAutoCommand github.com/denis7c9/super_cm_bot/app.extractGeminiAutoCommand
 func extractGeminiAutoCommand(raw string) (string, string)
 
-//go:linkname randomGeminiResponseDelay github.com/denis1011101/super_cm_bot/app.randomGeminiResponseDelay
+//go:linkname randomGeminiResponseDelay github.com/denis7c9/super_cm_bot/app.randomGeminiResponseDelay
 func randomGeminiResponseDelay() time.Duration
 
-//go:linkname normalizeGeminiModel github.com/denis1011101/super_cm_bot/app.normalizeGeminiModel
+//go:linkname normalizeGeminiModel github.com/denis7c9/super_cm_bot/app.normalizeGeminiModel
 func normalizeGeminiModel(model string) string
 
-//go:linkname resolveGeminiModel github.com/denis1011101/super_cm_bot/app.resolveGeminiModel
+//go:linkname resolveGeminiModel github.com/denis7c9/super_cm_bot/app.resolveGeminiModel
 func resolveGeminiModel(raw string) string
 
-//go:linkname resolveGeminiSearchModel github.com/denis1011101/super_cm_bot/app.resolveGeminiSearchModel
+//go:linkname resolveGeminiSearchModel github.com/denis7c9/super_cm_bot/app.resolveGeminiSearchModel
 func resolveGeminiSearchModel(raw string, disabled bool) string
 
-//go:linkname geminiAgentCallLLM github.com/denis1011101/super_cm_bot/app.(*GeminiAgent).callLLM
+//go:linkname geminiAgentCallLLM github.com/denis7c9/super_cm_bot/app.(*GeminiAgent).callLLM
 func geminiAgentCallLLM(a *app.GeminiAgent, ctx context.Context, systemPrompt, userPrompt, searchQuery string, useSearch bool) (string, error)
 
-//go:linkname defaultGeminiFallbacks github.com/denis1011101/super_cm_bot/app.defaultGeminiFallbacks
+//go:linkname defaultGeminiFallbacks github.com/denis7c9/super_cm_bot/app.defaultGeminiFallbacks
 func defaultGeminiFallbacks(primary string) []string
 
-//go:linkname normalizeGeminiFallbackModels github.com/denis1011101/super_cm_bot/app.normalizeGeminiFallbackModels
+//go:linkname normalizeGeminiFallbackModels github.com/denis7c9/super_cm_bot/app.normalizeGeminiFallbackModels
 func normalizeGeminiFallbackModels(primary string, models []string) []string
 
-//go:linkname geminiAgentCanExecuteAutoCommand github.com/denis1011101/super_cm_bot/app.(*GeminiAgent).canExecuteAutoCommand
+//go:linkname geminiAgentCanExecuteAutoCommand github.com/denis7c9/super_cm_bot/app.(*GeminiAgent).canExecuteAutoCommand
 func geminiAgentCanExecuteAutoCommand(a *app.GeminiAgent, chatID int64, cmd string) bool
 
 func setupGeminiDB(t *testing.T) *sql.DB {

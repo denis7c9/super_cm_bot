@@ -1,0 +1,7 @@
+# Настройки автогенерации тела релиза (releases/generate-notes в release.yml).
+# Обновления зависимостей в анонс не идут.
+changelog:
+  exclude:
+    authors:
+      - dependabot
+      - dependabot[bot]

@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/denis1011101/super_cm_bot/app"
+	"github.com/denis7c9/super_cm_bot/app"
 )
 
 func TestEnsureDevFakeUsers_CreatesIdempotentlyAndNeverDeletes(t *testing.T) {

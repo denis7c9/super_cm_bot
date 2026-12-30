@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/app/config"
+	"github.com/denis7c9/super_cm_bot/app/config"
 )
 
 func TestConfigLoadEnvironment(t *testing.T) {

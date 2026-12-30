@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/app/agentbus"
+	"github.com/denis7c9/super_cm_bot/app/agentbus"
 	telegram "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )

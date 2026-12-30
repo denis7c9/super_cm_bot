@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/denis1011101/super_cm_bot/app"
+	"github.com/denis7c9/super_cm_bot/app"
 )
 
 func TestAnnounceRelease(t *testing.T) {
@@ -45,7 +45,7 @@ func TestAnnounceRelease(t *testing.T) {
 		}
 	}
 
-	const prefix = "эй писюны я обновился 🍌 вот ссылка на тег - https://github.com/denis1011101/super_cm_bot/releases/tag/"
+	const prefix = "эй писюны я обновился 🍌 вот ссылка на тег - https://github.com/denis7c9/super_cm_bot/releases/tag/"
 	want := []string{prefix + "v1.2.0", prefix + "v1.2.0", prefix + "v1.2.1"}
 	if !slices.Equal(messages, want) {
 		t.Fatalf("announcements = %q, want %q", messages, want)

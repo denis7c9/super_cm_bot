@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/app"
-	"github.com/denis1011101/super_cm_bot/tests/testutils"
+	"github.com/denis7c9/super_cm_bot/app"
+	"github.com/denis7c9/super_cm_bot/tests/testutils"
 	_ "github.com/mattn/go-sqlite3"
 )
 

@@ -5,8 +5,8 @@ import (
 	"log"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/app"
-	messagegenerators "github.com/denis1011101/super_cm_bot/app/handlers/message_generators"
+	"github.com/denis7c9/super_cm_bot/app"
+	messagegenerators "github.com/denis7c9/super_cm_bot/app/handlers/message_generators"
 	telegram "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )

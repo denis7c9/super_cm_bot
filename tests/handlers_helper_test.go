@@ -5,11 +5,11 @@ import (
 	"time"
 	_ "unsafe"
 
-	"github.com/denis1011101/super_cm_bot/app/config"
-	"github.com/denis1011101/super_cm_bot/app/handlers"
+	"github.com/denis7c9/super_cm_bot/app/config"
+	"github.com/denis7c9/super_cm_bot/app/handlers"
 )
 
-//go:linkname handlersCheckIsSpinNotLegal github.com/denis1011101/super_cm_bot/app/handlers.checkIsSpinNotLegal
+//go:linkname handlersCheckIsSpinNotLegal github.com/denis7c9/super_cm_bot/app/handlers.checkIsSpinNotLegal
 func handlersCheckIsSpinNotLegal(lastUpdate time.Time) bool
 
 func TestCheckIsSpinNotLegalDevelopmentCooldown(t *testing.T) {

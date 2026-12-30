@@ -6,7 +6,7 @@ import (
 	"log"
 	"strings"
 
-	"github.com/denis1011101/super_cm_bot/app"
+	"github.com/denis7c9/super_cm_bot/app"
 	telegram "github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )

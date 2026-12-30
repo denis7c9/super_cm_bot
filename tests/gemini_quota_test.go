@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/denis1011101/super_cm_bot/app"
+	"github.com/denis7c9/super_cm_bot/app"
 )
 
 const geminiDailyQuotaResponse = `{"error":{"code":429,"message":"Quota exhausted","details":[` +

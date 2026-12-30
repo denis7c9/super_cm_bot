@@ -4,7 +4,7 @@ BOT_PATH="$CD_PATH/bot"
 LOG_DIR="$CD_PATH/logs"
 LOG_FILE="$LOG_DIR/restart_bot.log"
 NOHUP_OUT="$LOG_DIR/nohup.out"
-REPO="denis1011101/super_cm_bot"
+REPO="denis7c9/super_cm_bot"
 API_URL="${API_URL:-https://api.github.com}"
 DOWNLOAD_URL="${DOWNLOAD_URL:-https://github.com}"
 
@@ -38,7 +38,7 @@ fi
 
 # Deploy only published releases: the release workflow builds the binary from
 # the tagged commit after a green CI run and attaches it as `bot` plus
-# `bot.sha256`. A plain push to main therefore rolls nothing out.
+# `bot.sha256`. A plain push to master therefore rolls nothing out.
 if ! RELEASE_JSON=$(gh_api "$API_URL/repos/$REPO/releases/latest"); then
     log "Could not reach the releases API. Exiting script."
     exit 0

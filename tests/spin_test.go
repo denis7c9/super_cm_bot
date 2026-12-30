@@ -5,11 +5,11 @@ import (
 	"time"
 	_ "unsafe"
 
-	"github.com/denis1011101/super_cm_bot/app"
-	_ "github.com/denis1011101/super_cm_bot/app" // для go:linkname
+	"github.com/denis7c9/super_cm_bot/app"
+	_ "github.com/denis7c9/super_cm_bot/app" // для go:linkname
 )
 
-//go:linkname appNeedReset github.com/denis1011101/super_cm_bot/app.needReset
+//go:linkname appNeedReset github.com/denis7c9/super_cm_bot/app.needReset
 func appNeedReset(pen app.Pen) bool
 
 // TestSpinAddPenSize_AlwaysNonNegative — SpinAddPenSize (для /giga) никогда не возвращает отрицательный Size.
